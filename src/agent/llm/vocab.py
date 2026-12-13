@@ -177,7 +177,7 @@ def sample_vocab_palette(emotion: float = 0.0) -> str:
     catch = _pick(zone["catchphrases"], f"{zone_key}_catch")
 
     parts = [
-        f"【詞彙與口頭禪素材】以下只是本輪可用的語氣素材，不是固定句型，也不必全部使用：",
+        "【詞彙與口頭禪素材】以下只是本輪可用的語氣素材，不是固定句型，也不必全部使用：",
     ]
 
     # 這裡只是簡單設計 晚點調整

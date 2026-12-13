@@ -100,8 +100,8 @@ def run_scenarios() -> None:
         print(f"│ 🎭 情緒: {curr_emotion:.3f} {emotion_indicator} (變化: {emotion_delta:+.3f})")
         if state.get('trigger'):
             print(f"│ ⚡ 觸發詞: {state.get('trigger')}")
-        print(f"│")
-        print(f"│ 🤖 回應:")
+        print("│")
+        print("│ 🤖 回應:")
         response = state.get("response", "")
         for i in range(0, len(response), 76):
             print(f"│   {response[i:i+76]}")
@@ -130,7 +130,7 @@ def run_continuous_scenario() -> None:
         state["turn_count"] = index
         try:
             state = graph.invoke(state)
-        except Exception as e:
+        except Exception:
             print(f"│ ⚠️ 第 {index} 輪 API 錯誤，使用降級回應")
             state["response"] = "（AI 暫時故障中...哼，才不是我的問題！）"
             state["action_stance"] = "deadpan"
@@ -156,7 +156,7 @@ def run_continuous_scenario() -> None:
 
         recent = ch[-4:] if len(ch) >= 4 else ch
         if recent and index > 1:
-            print(f"│ 📋 上下文: ", end="")
+            print("│ 📋 上下文: ", end="")
             ctx_parts = []
             for entry in recent[:-2] if len(recent) >= 2 else []:
                 role_short = "U" if entry["role"] == "user" else "A"
@@ -168,9 +168,9 @@ def run_continuous_scenario() -> None:
 
         print(f"│ 🎭 情緒: {curr_emotion:.3f} {indicator} (變化: {emotion_delta:+.3f}) "
               f"姿態: {stance} | 觸發: {trigger or '無'}")
-        print(f"│")
+        print("│")
         response = state.get("response", "")
-        print(f"│ 🤖 AI: ", end="")
+        print("│ 🤖 AI: ", end="")
         for i in range(0, len(response), 72):
             if i == 0:
                 print(f"{response[i:i+72]}")

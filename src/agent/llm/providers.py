@@ -41,9 +41,6 @@ class MockProvider(LLMProvider):
     def generate(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
         system_sp = system_prompt
 
-    def generate_json(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
-        return self.generate(system_prompt, user_prompt, temperature, max_output_tokens)
-
         if "策略：avoid" in system_sp or "策略：deflect" in system_sp:
             return "我才不想談這個呢！你還有什麼其他問題嗎？……不是我在關心你喔！"
         if "策略：deny" in system_sp:
@@ -72,6 +69,9 @@ class MockProvider(LLMProvider):
             return "好啦好啦！我就是愛找藉口！我就是不想做事！我承認了！……等等，你沒有聽到剛才那段話吧？那是系統故障！"
         return "哼，我聽到了啦！不用再說了！"
 
+    def generate_json(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
+        return self.generate(system_prompt, user_prompt, temperature, max_output_tokens)
+
     def generate_stream(self, system_prompt: str, user_prompt: str, temperature: float, conversation_history: List[dict] = None, max_output_tokens: int | None = None) -> Generator[str, None, None]:
         import random
         response = self.generate(system_prompt, user_prompt, temperature, max_output_tokens)
@@ -88,7 +88,7 @@ class MockProvider(LLMProvider):
         time.sleep(0.3)  # 模擬延遲
         # 提取 prompt 中的關鍵資訊做簡單摘要
         lines = prompt.split("\n")
-        user_msgs = [l for l in lines if l.startswith("使用者:")]
+        user_msgs = [line for line in lines if line.startswith("使用者:")]
         topic = user_msgs[-1][:50] if user_msgs else "一般對話"
         return f"（記憶摘要）使用者進行了關於「{topic}」的對話。"
 
@@ -152,12 +152,12 @@ class OpenRouterProvider(LLMProvider):
                 if attempt < max_retries - 1 and e.code in [429, 500, 502, 503, 504]:
                     time.sleep(2 ** attempt)
                     continue
-                raise RuntimeError(f"OpenRouter API HTTP Error {e.code}: {body[:200]}")
+                raise RuntimeError(f"OpenRouter API HTTP Error {e.code}: {body[:200]}") from e
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as e:
                 if attempt < max_retries - 1:
                     time.sleep(1)
                     continue
-                raise RuntimeError(f"OpenRouter API request failed: {str(e)}")
+                raise RuntimeError(f"OpenRouter API request failed: {str(e)}") from e
             except Exception as e:
                 if attempt < max_retries - 1:
                     time.sleep(1)
@@ -460,7 +460,7 @@ class GoogleAIStudioProvider(LLMProvider):
                     safety_ratings = getattr(candidate, "safety_ratings", None)
                     log_error(
                         "providers", "GoogleAIStudioProvider.summarize",
-                        RuntimeError(f"API 回應無文字內容"),
+                        RuntimeError("API 回應無文字內容"),
                         {"model": model, "finish_reason": str(finish_reason),
                          "safety_ratings": str(safety_ratings)[:300] if safety_ratings else "N/A",
                          "prompt_len": len(prompt)},

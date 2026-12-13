@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import json
+import re
+
 """Canonical response-output parsing helpers.
 
 Cleaning is intentionally structural: it removes reasoning/wrapper metadata but
 does not use language, persona phrases, or line position to guess which answer
 the model meant to return.
 """
-
-import json
-import re
 
 
 def smart_truncate(text: str, max_tokens: int) -> str:

@@ -95,7 +95,7 @@ def _summarize_worker(
     last_error: Exception | None = None
 
     try:
-        for attempt in range(3):
+        for _ in range(3):
             try:
                 summary = provider.summarize(prompt, max_tokens=max_tokens)
             except Exception as exc:
