@@ -86,7 +86,6 @@ def clean_summary_output(text: str) -> str:
 
     filtered_lines = []
     for line in cleaned.splitlines():
-        stripped_line = line.lstrip()
         if any(re.match(pattern, line, re.IGNORECASE) for pattern in META_LINE_PATTERNS):
             continue
         # 移除 Segment N: 這種結構化標記

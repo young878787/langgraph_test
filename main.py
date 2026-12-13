@@ -32,6 +32,60 @@ from agent.scenario_runner import CONTINUOUS_SCENARIO
 from agent.logger import init_logs, log_error, log_prompt
 
 
+def _finalize_streamed_response(
+    state: dict,
+    raw_response: str,
+    config: AgentConfig,
+    provider: object,
+    system_prompt: str,
+    user_prompt: str,
+    conversation_history: list[dict[str, str]],
+    max_output_tokens: int,
+):
+    """Apply the same post-stream correctness policy as the graph response node."""
+    from agent.llm.output_parser import clean_response, smart_truncate
+    from agent.llm.validators import finalize_response
+    from agent.nodes.response import coerce_plain_response
+
+    def _prepare(value: str) -> str:
+        cleaned = clean_response(value)
+        if not cleaned:
+            return ""
+        return smart_truncate(coerce_plain_response(cleaned), max_output_tokens)
+
+    def _retry(correction: str) -> str:
+        retry_prompt = f"{user_prompt}\n\nCorrective instruction: {correction}"
+        if conversation_history:
+            retry_raw = provider.generate_with_history(
+                system_prompt,
+                retry_prompt,
+                config.temperature,
+                conversation_history,
+                max_output_tokens,
+            )
+        else:
+            retry_raw = provider.generate(
+                system_prompt,
+                retry_prompt,
+                config.temperature,
+                max_output_tokens,
+            )
+        return _prepare(retry_raw or "")
+
+    finalized = finalize_response(state, _prepare(raw_response), config, retry=_retry)
+    telemetry = {
+        "valid": finalized.validation.valid,
+        "reason": finalized.validation.reason,
+        "rejection_reason": finalized.rejection_reason,
+        "retry_count": finalized.retry_count,
+        "fallback_reason": finalized.fallback_reason,
+        "fallback_template_id": finalized.fallback_template_id,
+        "style_score": finalized.style.score,
+        "style_signals": list(finalized.style.signals),
+    }
+    return finalized.response, telemetry
+
+
 def _fmt_emotion_bar(value: float) -> str:
     num_fill = max(0, min(10, int((value + 1.0) / 2.0 * 10)))
     bar = "█" * num_fill + "░" * (10 - num_fill)
@@ -65,10 +119,10 @@ def continuous_validation():
     backend = config.backend.lower()
 
     print("\n" + "=" * 80)
-    print(f"🎬 連續場景驗證 — 記憶加持 + 人格追蹤")
+    print("🎬 連續場景驗證 — 記憶加持 + 人格追蹤")
     print("=" * 80)
     print(f"🔧 後端: {config.backend} | 溫度: {config.temperature} | 記憶: 啟用")
-    print(f"📋 場景設計: 一段自然對話，涵蓋寒暄→請求→質疑→和解→試探→信任")
+    print("📋 場景設計: 一段自然對話，涵蓋寒暄→請求→質疑→和解→試探→信任")
     print("=" * 80)
 
     graph = build_graph(config)
@@ -83,7 +137,7 @@ def continuous_validation():
     stance_history: list[str] = []
 
     if backend in ("google", "google_ai_studio", "gemini"):
-        print(f"\n⏳ 使用 Google API，每輪約 2-5 秒...\n")
+        print("\n⏳ 使用 Google API，每輪約 2-5 秒...\n")
     else:
         print()
 
@@ -104,8 +158,7 @@ def continuous_validation():
                 context={"turn": idx, "prompt": prompt},
             )
             curr_emotion = state.get("emotion", prev_emotion)
-            response = f"（AI 暫時故障中...哼，才不是我的問題！）"
-            strategy = "error"
+            response = "（AI 暫時故障中...哼，才不是我的問題！）"
             tone = "error"
             trigger = ""
             state["response"] = response
@@ -138,23 +191,23 @@ def continuous_validation():
                 ctx_strs.append(f"{r}:{entry['content'][:25]}")
             print(f"│ ↳ 上下文: {' → '.join(ctx_strs)}")
 
-        print(f"│")
+        print("│")
         print(f"│ 🧑 你: {prompt}")
-        print(f"│")
-        print(f"│ 🤖 AI: ", end="")
+        print("│")
+        print("│ 🤖 AI: ", end="")
         for i in range(0, len(response), 66):
             if i == 0:
                 print(f"{response[i:i+66]}")
             else:
                 print(f"│     {response[i:i+66]}")
-        print(f"│")
+        print("│")
         print(f"│ 🎭 {_fmt_emotion_bar(curr_emotion)} {indicator} "
               f"│ {_fmt_defect_emoji(stance)} "
               f"│ 姿態:{stance} │")
         if trigger:
             print(f"│ ⚡ 觸發詞: {trigger}")
         if fallback_used:
-            print(f"│ ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
+            print("│ ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
         print(f"└{'─' * 70}┘")
         print()
 
@@ -193,13 +246,13 @@ def continuous_validation():
     print(f"📊 連續場景完成: {total} 輪")
     print(f"{'=' * 80}")
 
-    print(f"\n🎭 情緒軌跡:")
+    print("\n🎭 情緒軌跡:")
     print(_fmt_emotion_trend(emotion_history))
     bar_end = max(0, min(20, int((prev_emotion + 1.0) / 2.0 * 20)))
     bar = "▓" * bar_end + "░" * (20 - bar_end)
     print(f"  起點: {emotion_history[0]:+.3f} → 終點: {prev_emotion:+.3f}  [{bar}]")
 
-    print(f"\n🧠 策略分佈:")
+    print("\n🧠 策略分佈:")
     from collections import Counter
     strat_counts = Counter(stance_history)
     for s, c in strat_counts.most_common():
@@ -257,9 +310,6 @@ def interactive_chat():
                 from agent.llm.providers import get_provider
                 from agent.llm.prompting import build_prompts, format_provider_history_preview
                 from agent.nodes.writeback import writeback
-                from agent.nodes.response import coerce_plain_response
-                from agent.llm.validators import is_on_strategy, fallback_response
-                from agent.llm.output_parser import smart_truncate
 
                 state = graph.invoke(state)
 
@@ -280,7 +330,7 @@ def interactive_chat():
                 else:
                     max_output_tokens = config.medium_max_tokens
 
-                print(f"\n⏳ AI 思考中...  ", end="", flush=True)
+                print("\n⏳ AI 思考中...  ", end="", flush=True)
                 full_response = ""
                 t_start = time.perf_counter()
                 ttfb_ms = None
@@ -288,7 +338,7 @@ def interactive_chat():
                     for chunk in provider.generate_stream(system_prompt, user_prompt, config.temperature, conv_hist, max_output_tokens):
                         if full_response == "":
                             ttfb_ms = (time.perf_counter() - t_start) * 1000
-                            print(f"\r🤖 AI: ", end="", flush=True)
+                            print("\r🤖 AI: ", end="", flush=True)
                         print(chunk, end="", flush=True)
                         full_response += chunk
                 except Exception as e:
@@ -303,20 +353,21 @@ def interactive_chat():
                 state["total_ms"] = total_ms
                 state["max_tokens"] = max_output_tokens
 
-                from agent.llm.providers import clean_response
-                full_response = clean_response(full_response)
-                if full_response:
-                    full_response = coerce_plain_response(full_response)
-                    full_response = smart_truncate(full_response, max_output_tokens)
-
-                response_length = state.get("response_length", "medium")
-                min_len = {"short": 1, "medium": 3, "long": 10, "long_long": 20}.get(response_length, 3)
-                if not full_response or len(full_response.strip()) < min_len:
-                    full_response = fallback_response(state)
-                    state["fallback_used"] = True
-                elif not is_on_strategy(state, full_response, config):
-                    full_response = fallback_response(state)
-                    state["fallback_used"] = True
+                finalized_response, response_validation = _finalize_streamed_response(
+                    state,
+                    full_response,
+                    config,
+                    provider,
+                    system_prompt,
+                    user_prompt,
+                    provider_history,
+                    max_output_tokens,
+                )
+                if response_validation["retry_count"] or response_validation["fallback_reason"]:
+                    print(f"\n↪️ 修正後回覆: {finalized_response}", end="")
+                full_response = finalized_response
+                state["response_validation"] = response_validation
+                state["fallback_used"] = bool(response_validation["fallback_reason"])
 
                 print()
                 state["response"] = full_response
@@ -363,7 +414,7 @@ def interactive_chat():
                 f"🧭 {state.get('response_flow', '未設定')}"
             )
             if state.get("fallback_used", False):
-                print(f"  ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
+                print("  ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
 
         except KeyboardInterrupt:
             break
@@ -437,9 +488,6 @@ def continuous_chat_mode():
                 from agent.llm.providers import get_provider
                 from agent.llm.prompting import build_prompts, format_provider_history_preview
                 from agent.nodes.writeback import writeback
-                from agent.nodes.response import coerce_plain_response
-                from agent.llm.validators import is_on_strategy, fallback_response
-                from agent.llm.output_parser import smart_truncate
 
                 state = graph.invoke(state)
 
@@ -460,7 +508,7 @@ def continuous_chat_mode():
                 else:
                     max_output_tokens = config.medium_max_tokens
 
-                print(f"\n⏳ AI 思考中...  ", end="", flush=True)
+                print("\n⏳ AI 思考中...  ", end="", flush=True)
                 full_response = ""
                 t_start = time.perf_counter()
                 ttfb_ms = None
@@ -468,10 +516,10 @@ def continuous_chat_mode():
                     for chunk in provider.generate_stream(system_prompt, user_prompt, config.temperature, conv_hist, max_output_tokens):
                         if full_response == "":
                             ttfb_ms = (time.perf_counter() - t_start) * 1000
-                            print(f"\r🤖 AI: ", end="", flush=True)
+                            print("\r🤖 AI: ", end="", flush=True)
                         print(chunk, end="", flush=True)
                         full_response += chunk
-                except Exception as e:
+                except Exception:
                     full_response = provider.generate_with_history(
                         system_prompt, user_prompt, config.temperature, conv_hist, max_output_tokens
                     )
@@ -485,20 +533,21 @@ def continuous_chat_mode():
                 state["total_ms"] = total_ms
                 state["max_tokens"] = max_output_tokens
 
-                from agent.llm.providers import clean_response
-                full_response = clean_response(full_response)
-                if full_response:
-                    full_response = coerce_plain_response(full_response)
-                    full_response = smart_truncate(full_response, max_output_tokens)
-
-                response_length = state.get("response_length", "medium")
-                min_len = {"short": 1, "medium": 3, "long": 10, "long_long": 20}.get(response_length, 3)
-                if not full_response or len(full_response.strip()) < min_len:
-                    full_response = fallback_response(state)
-                    state["fallback_used"] = True
-                elif not is_on_strategy(state, full_response, config):
-                    full_response = fallback_response(state)
-                    state["fallback_used"] = True
+                finalized_response, response_validation = _finalize_streamed_response(
+                    state,
+                    full_response,
+                    config,
+                    provider,
+                    system_prompt,
+                    user_prompt,
+                    provider_history,
+                    max_output_tokens,
+                )
+                if response_validation["retry_count"] or response_validation["fallback_reason"]:
+                    print(f"\n↪️ 修正後回覆: {finalized_response}", end="")
+                full_response = finalized_response
+                state["response_validation"] = response_validation
+                state["fallback_used"] = bool(response_validation["fallback_reason"])
 
                 print()
                 state["response"] = full_response
@@ -552,7 +601,7 @@ def continuous_chat_mode():
                   f"📝 記憶: {turn_number} 輪 | "
                   f"{'⚡' + trigger if trigger else ''}")
             if state.get("fallback_used", False):
-                print(f"  ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
+                print("  ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
 
         except KeyboardInterrupt:
             break
@@ -595,9 +644,9 @@ def main():
             print(f"\n❌ OPENROUTER_API_KEY 格式異常（長度 {len(api_key)}），請檢查 .env 檔案。")
             return
         if not api_key.startswith("sk-or-"):
-            print(f"\n⚠️  OPENROUTER_API_KEY 開頭不是 'sk-or-'，可能不是有效的 OpenRouter Key。")
+            print("\n⚠️  OPENROUTER_API_KEY 開頭不是 'sk-or-'，可能不是有效的 OpenRouter Key。")
             print(f"   當前 Key 開頭: {api_key[:15]}...")
-            print(f"   請確認 .env 中 OPENROUTER_API_KEY 和 OPENROUTER_MODEL 欄位沒有互換。")
+            print("   請確認 .env 中 OPENROUTER_API_KEY 和 OPENROUTER_MODEL 欄位沒有互換。")
 
     print("\n" + "=" * 70)
     print("🎭 缺陷人格 AI v3 — 連續對話 + 記憶追蹤")

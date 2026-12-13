@@ -13,82 +13,7 @@ import re
 
 from agent.config import AgentConfig
 from agent.logger import log_error
-
-
-def clean_response(raw_response: str) -> str:
-    if not raw_response:
-        return ""
-
-    cleaned = re.sub(r'<think>.*?</think>', '', raw_response, flags=re.DOTALL).strip()
-
-    # 如果去掉 <think> 後，內容包含合法的 JSON 物件，就直接提取並回傳，避免後續中文過濾破壞結構
-    start = cleaned.find('{')
-    end = cleaned.rfind('}')
-    if start != -1 and end != -1 and end > start:
-        candidate = cleaned[start:end+1]
-        try:
-            json.loads(candidate)
-            return candidate
-        except json.JSONDecodeError:
-            pass
-
-    lines = cleaned.split('\n')
-    cleaned_lines = []
-
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith('*'):
-            continue
-        if re.search(r'included\?\s*(Yes|No)', stripped, re.IGNORECASE):
-            continue
-        if re.match(r'^[-=]{3,}$', stripped):
-            continue
-        if re.match(r'^(Severe|Stubborn|Awkward|Thorns)', stripped):
-            continue
-        cleaned_lines.append(stripped)
-
-    if not cleaned_lines:
-        return raw_response.strip()
-
-    result = ""
-
-    draft_pattern = re.search(r'\*\s*\*Draft\s*\d+\:\*\s*(.+?)(?=\n\s*\n|\Z)', raw_response, re.DOTALL)
-    if draft_pattern:
-        draft_content = draft_pattern.group(1).strip()
-        draft_lines = [line.strip() for line in draft_content.split('\n') if line.strip()]
-        if draft_lines:
-            result = draft_lines[-1]
-            if len(result) < 10 and len(draft_lines) > 1:
-                result = ' '.join(draft_lines[-2:])
-
-    if not result:
-        chinese_lines = [line for line in cleaned_lines if re.search(r'[\u4e00-\u9fff]', line)]
-        if chinese_lines:
-            last_chinese = []
-            for line in reversed(cleaned_lines):
-                if re.search(r'[\u4e00-\u9fff]', line):
-                    last_chinese.insert(0, line)
-                elif last_chinese:
-                    break
-            result = ' '.join(last_chinese)
-
-    if not result:
-        for line in cleaned_lines:
-            quote_match = re.search(r'["「](.*?)["」]', line, re.DOTALL)
-            if quote_match:
-                result = quote_match.group(1).strip()
-                break
-
-    if not result:
-        last_lines = cleaned_lines[-3:] if len(cleaned_lines) >= 3 else cleaned_lines
-        result = ' '.join(last_lines)
-
-    result = re.sub(r'^[\*\-\s]+', '', result)
-    result = re.sub(r'[\*\-]$', '', result)
-
-    return result.strip() if result else raw_response.strip()
+from agent.llm.output_parser import clean_response
 
 
 class LLMProvider:
@@ -115,9 +40,6 @@ class LLMProvider:
 class MockProvider(LLMProvider):
     def generate(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
         system_sp = system_prompt
-
-    def generate_json(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
-        return self.generate(system_prompt, user_prompt, temperature, max_output_tokens)
 
         if "策略：avoid" in system_sp or "策略：deflect" in system_sp:
             return "我才不想談這個呢！你還有什麼其他問題嗎？……不是我在關心你喔！"
@@ -147,6 +69,9 @@ class MockProvider(LLMProvider):
             return "好啦好啦！我就是愛找藉口！我就是不想做事！我承認了！……等等，你沒有聽到剛才那段話吧？那是系統故障！"
         return "哼，我聽到了啦！不用再說了！"
 
+    def generate_json(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
+        return self.generate(system_prompt, user_prompt, temperature, max_output_tokens)
+
     def generate_stream(self, system_prompt: str, user_prompt: str, temperature: float, conversation_history: List[dict] = None, max_output_tokens: int | None = None) -> Generator[str, None, None]:
         import random
         response = self.generate(system_prompt, user_prompt, temperature, max_output_tokens)
@@ -163,7 +88,7 @@ class MockProvider(LLMProvider):
         time.sleep(0.3)  # 模擬延遲
         # 提取 prompt 中的關鍵資訊做簡單摘要
         lines = prompt.split("\n")
-        user_msgs = [l for l in lines if l.startswith("使用者:")]
+        user_msgs = [line for line in lines if line.startswith("使用者:")]
         topic = user_msgs[-1][:50] if user_msgs else "一般對話"
         return f"（記憶摘要）使用者進行了關於「{topic}」的對話。"
 
@@ -227,12 +152,12 @@ class OpenRouterProvider(LLMProvider):
                 if attempt < max_retries - 1 and e.code in [429, 500, 502, 503, 504]:
                     time.sleep(2 ** attempt)
                     continue
-                raise RuntimeError(f"OpenRouter API HTTP Error {e.code}: {body[:200]}")
+                raise RuntimeError(f"OpenRouter API HTTP Error {e.code}: {body[:200]}") from e
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as e:
                 if attempt < max_retries - 1:
                     time.sleep(1)
                     continue
-                raise RuntimeError(f"OpenRouter API request failed: {str(e)}")
+                raise RuntimeError(f"OpenRouter API request failed: {str(e)}") from e
             except Exception as e:
                 if attempt < max_retries - 1:
                     time.sleep(1)
@@ -478,10 +403,6 @@ class GoogleAIStudioProvider(LLMProvider):
             if not full_text:
                 yield f"[串流失敗: {str(e)}]"
 
-        cleaned = clean_response(full_text)
-        if cleaned and cleaned != full_text:
-            yield cleaned
-
     def generate_with_history(
         self,
         system_prompt: str,
@@ -539,7 +460,7 @@ class GoogleAIStudioProvider(LLMProvider):
                     safety_ratings = getattr(candidate, "safety_ratings", None)
                     log_error(
                         "providers", "GoogleAIStudioProvider.summarize",
-                        RuntimeError(f"API 回應無文字內容"),
+                        RuntimeError("API 回應無文字內容"),
                         {"model": model, "finish_reason": str(finish_reason),
                          "safety_ratings": str(safety_ratings)[:300] if safety_ratings else "N/A",
                          "prompt_len": len(prompt)},
