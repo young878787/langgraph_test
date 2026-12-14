@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
+
 from agent.config import AgentConfig
 from agent.state import AgentState
 from agent.llm.judging import build_judge_prompts
@@ -10,6 +12,25 @@ from agent.logger import log_error
 from agent.task_status import is_fake_praise_for_unproduced_task
 
 _LLM_JUDGE_FAILURE_REPORTED = False
+_VA_EXECUTOR: ThreadPoolExecutor | None = None
+
+
+def _score_va(text: str) -> dict:
+    """VA 分數只記錄進 state，不影響任何判斷；模型缺檔或推論失敗時 V／A 為 None。"""
+    try:
+        from agent.perception.va_emotion import score_text
+
+        valence, arousal, model_sha = score_text(text)
+    except Exception as e:
+        return {"va_valence": None, "va_arousal": None, "va_model_sha": "", "va_error": f"{type(e).__name__}: {e}"}
+    return {"va_valence": valence, "va_arousal": arousal, "va_model_sha": model_sha, "va_error": ""}
+
+
+def _start_va(text: str) -> Future:
+    global _VA_EXECUTOR
+    if _VA_EXECUTOR is None:
+        _VA_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="judge-va")
+    return _VA_EXECUTOR.submit(_score_va, text)
 
 def _fmt_judge_raw(raw1: str | None, raw2: str | None) -> str:
     parts = []
@@ -80,6 +101,7 @@ def _safe_llm_call(provider, system_prompt, user_prompt, temperature, max_output
 
 
 def judge_input(state: AgentState, config: AgentConfig) -> AgentState:
+    va_future = _start_va(state.get("user_input", ""))
     base_classification = classify_input(state, config)
     judge_state = {**state, **base_classification}
 
@@ -97,7 +119,7 @@ def judge_input(state: AgentState, config: AgentConfig) -> AgentState:
         result = _run_smart_fallback(state, config, fallback_reason=judge_error or "judge_llm_failed_twice")
         result["judge_error"] = judge_error or "Judge LLM 連續兩次呼叫失敗"
         result["judge_raw_response"] = _fmt_judge_raw(raw1, raw2)
-        
+        result.update(va_future.result())
         return result
 
     category = decision_data.get("category", "normal")
@@ -126,5 +148,5 @@ def judge_input(state: AgentState, config: AgentConfig) -> AgentState:
         "intent_target": decision_data.get("intent_target", "unknown"),
         "event_analysis": decision_data,  # Store the full rich JSON from LLM
     }
-
+    result.update(va_future.result())
     return result

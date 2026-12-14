@@ -233,6 +233,8 @@ def continuous_validation():
                 response_flow=state.get("response_flow", ""),
                 response_goal=state.get("response_goal", ""),
                 raw_llm_response=state.get("raw_llm_response", ""),
+                va_valence=state.get("va_valence"),
+                va_arousal=state.get("va_arousal"),
             )
         except Exception as e:
             log_error(module="main", function="continuous_validation", error=e,
@@ -404,6 +406,8 @@ def interactive_chat():
                     response_goal=state.get("response_goal", ""),
                     flow_reason=state.get("flow_reason", ""),
                     raw_llm_response=state.get("raw_llm_response", ""),
+                    va_valence=state.get("va_valence"),
+                    va_arousal=state.get("va_arousal"),
                 )
             except Exception as e:
                 log_error(module="main", function="interactive_chat", error=e,
@@ -590,6 +594,8 @@ def continuous_chat_mode():
                     response_goal=state.get("response_goal", ""),
                     flow_reason=state.get("flow_reason", ""),
                     raw_llm_response=state.get("raw_llm_response", ""),
+                    va_valence=state.get("va_valence"),
+                    va_arousal=state.get("va_arousal"),
                 )
             except Exception as e:
                 log_error(module="main", function="continuous_chat_mode", error=e,

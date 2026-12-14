@@ -58,3 +58,6 @@ skills-lock.json
 *.log
 logs/*.md
 
+
+# Local AI models (licenses: see docs/plans; not for redistribution)
+AI_models/

@@ -9,6 +9,7 @@ ADR 只記「為什麼」。**現行規則看 `docs/guides/coding-style.md`、`d
 | 編號 | 標題 | 狀態 | 領域 | 被修改／取代 | 強制方式 |
 |---|---|---|---|---|---|
 | [0001](0001-docs-structure.md) | 文件結構 | 採用 | 文件 | — | — |
+| [0002](0002-voice-perception-and-va.md) | 語音輸入判停與 VA 情緒記錄 | 採用 | 語音、情緒 | — | `test:scripts/test_voice_perception.py` |
 
 ## 引用寫法
 

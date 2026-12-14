@@ -1,3 +1,8 @@
 langgraph
 python-dotenv
 google-genai
+numpy>=1.26,<3
+sherpa-onnx==1.12.40
+sherpa-onnx-core==1.12.40
+onnxruntime==1.32.0
+tokenizers==0.23.3

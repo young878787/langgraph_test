@@ -118,6 +118,8 @@ def log_prompt(
     response_goal: str = "",
     flow_reason: str = "",
     raw_llm_response: str = "",
+    va_valence: Optional[float] = None,
+    va_arousal: Optional[float] = None,
 ) -> None:
     """
     記錄輸入輸出資訊到 prompts.md
@@ -150,6 +152,8 @@ def log_prompt(
         response_flow=response_flow,
         response_goal=response_goal,
         raw_llm_response=raw_llm_response,
+        va_valence=va_valence,
+        va_arousal=va_arousal,
     )
 
 
@@ -217,6 +221,8 @@ def _write_markdown_log(
     response_flow: str = "",
     response_goal: str = "",
     raw_llm_response: str = "",
+    va_valence: Optional[float] = None,
+    va_arousal: Optional[float] = None,
 ) -> None:
     """
     將日誌以現代化 Markdown 格式寫入 prompts.md
@@ -278,6 +284,10 @@ def _write_markdown_log(
         md_entry += "| ⏱️ 首字延遲 | N/A (非串流) |\n"
     if total_ms is not None:
         md_entry += f"| ⏱️ 總耗時 | {total_ms:.0f}ms |\n"
+    if va_valence is not None and va_arousal is not None:
+        md_entry += f"| 💓 VA 效價／喚醒 | {va_valence:.2f}／{va_arousal:.2f} |\n"
+    else:
+        md_entry += "| 💓 VA 效價／喚醒 | N/A |\n"
 
     md_entry += "\n### ⚙️ 系統提示詞\n<details>\n<summary>點擊展開/收起系統提示詞</summary>\n\n```\n"
     md_entry += system_prompt[:1000]

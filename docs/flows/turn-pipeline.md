@@ -6,7 +6,7 @@
 
 ## A. 管線總覽
 
-階段：LangGraph 同步執行，單執行緒；`judge`、`respond`、`writeback`（摘要）會呼叫外部 LLM，其餘節點是純函式。
+階段：LangGraph 同步執行，單執行緒（唯一例外：`judge` 把 VA 打分數丟到背景執行緒並行，回傳前收回，見 B）；`judge`、`respond`、`writeback`（摘要）會呼叫外部 LLM，其餘節點是純函式。
 圖共 7 個節點；`classifier.classify_input` 不是圖節點，由 `judge.judge_input` 內部呼叫。
 
 ```mermaid
@@ -29,7 +29,7 @@ flowchart TD
 
 | 圖節點 | 函式 | 寫入欄位 |
 |---|---|---|
-| judge | `judge.judge_input` | category、classifier_category、trigger、keyword_signals、keyword_confidence、uncertain_flag、judge_source、judge_raw_response、judge_error、fake_praise、ambiguous_flag、sarcasm_possible、requires_action、intent_target、event_analysis |
+| judge | `judge.judge_input` | category、classifier_category、trigger、keyword_signals、keyword_confidence、uncertain_flag、judge_source、judge_raw_response、judge_error、fake_praise、ambiguous_flag、sarcasm_possible、requires_action、intent_target、event_analysis、va_valence、va_arousal、va_model_sha、va_error |
 | emotion／emotion_tick | `emotion.update_emotion`／`emotion.tick_emotion` | emotion、last_category、consecutive_same_category、character_state、character_state_diff、state_transition_reason |
 | stance | `defect.decide_defect_strategy` | action_stance、consecutive_same_stance |
 | tone | `tone.build_tone_strategy` | tone_hints、response_length、response_goal、response_flow、flow_reason、resolved_emotion、acting_brief、expression_projection |
@@ -43,12 +43,16 @@ flowchart TD
 
 ## B. judge：事件分析與 rule fallback
 
-階段：先跑純函式關鍵字分類，再最多 2 次外部 LLM 呼叫；失敗時退回純函式規則。
+階段：先跑純函式關鍵字分類，再最多 2 次外部 LLM 呼叫；失敗時退回純函式規則。VA 打分數在 `judge-va` 背景執行緒（本機 ONNX，CPU）與上述步驟並行。
+決策見 [0002](../decisions/0002-voice-perception-and-va.md)。
 `judge._safe_llm_call` 吞掉 provider 例外並回傳 None，整個行程只在第一次失敗時 `logger.log_error`（全域旗標 `judge._LLM_JUDGE_FAILURE_REPORTED`）。
 
 ```mermaid
 flowchart TD
-    Start["judge.judge_input"] --> Classify["classifier.classify_input<br/>關鍵字訊號 → 規則分類與 keyword_confidence"]
+    Start["judge.judge_input"] --> VaStart["judge._start_va<br/>送出 judge._score_va(user_input)"]
+    VaStart -. "judge-va 執行緒" .-> VaScore["perception.va_emotion.score_text<br/>首次呼叫才載入模型"]
+    VaScore -. "Future" .-> VaJoin["result.update(va_future.result())<br/>LlmOk／RuleOut／FakeOut 回傳前都收"]
+    Start --> Classify["classifier.classify_input<br/>關鍵字訊號 → 規則分類與 keyword_confidence"]
     Classify --> Prompt["judging.build_judge_prompts<br/>近 4 則歷史、情緒值、traits、上一個任務狀態"]
     Prompt --> Call1[["provider.generate_json 第 1 次<br/>AgentConfig.judge_temperature、judge_max_output_tokens"]]
     Call1 --> Parse1{"judge_validators.parse_judge_output_v2<br/>回傳 dict？"}
@@ -67,6 +71,8 @@ flowchart TD
 - fallback 路徑的 `event_analysis` 由 `judge_validators.build_rule_event_analysis` 起頭，再覆寫 intensity、relationship_signal 等。
 - 兩條路徑都不改 `state["emotion"]`；情緒是否吃事件由 A 的 `EmotionGate` 決定（rule／低信心一律只衰減）。
 - `MockProvider` 對 judge 回的是一般台詞字串（非 JSON），所以 `LLM_BACKEND=mock` 時 judge 恆走 fallback 路徑、情緒恆為 tick。
+- VA 欄位只記錄：沒有任何節點、prompt、validator 讀 `va_*`；`logger.log_prompt` 把 V／A 寫進 `logs/prompts.md`。模型缺檔、缺依賴或推論失敗時 V／A 為 None、`va_error` 記原因，這一輪照常進行。
+- `judge._score_va` 在函式內延遲 import `agent.perception.va_emotion`，模組載入時不需要 numpy／onnxruntime。
 
 ## C. emotion：character_state 更新
 
