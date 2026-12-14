@@ -37,6 +37,7 @@ flowchart TD
     Judge --> Providers["llm.providers"]
     Judge --> TaskStatus["task_status"]
     Judge --> Logger["logger"]
+    Judge -. "函式內延遲 import" .-> VaEmotion["perception.va_emotion"]
     Response["nodes.response"] --> Prompting["llm.prompting"]
     Response --> Providers
     Response --> Validators["llm.validators"]
@@ -58,7 +59,8 @@ flowchart TD
     TaskStatus --> OutputParser
 ```
 
-- 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`memory_quality`、`nodes.tone_performance`。
+- 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`memory_quality`、`nodes.tone_performance`、`perception.*`。
+- `perception` 子套件只在內部互相 import（`voice_session` → `asr` → `smart_turn`，`asr` 在函式內延遲 import `smart_turn`），`__init__.py` 為空、不 re-export；除了 `nodes.judge` 的延遲 import，沒有其他模組 import `perception`。語音模組目前沒有呼叫端（沒有前端、`main.py` 沒有語音模式）。
 - `state` 只依賴 `config`；`logger` 只依賴 `state`。
 - `llm.providers` 在 import 時就會載入 `google.genai`；只要 import `agent.nodes` 就會載入，與選用哪個 backend 無關。
 
@@ -74,7 +76,7 @@ flowchart TD
 | `state` | `AgentState` TypedDict、各 Literal 型別、`STANCE_LABELS`／`STANCE_DESCRIPTIONS`／`STANCE_EMOJI`、`initial_state` | 純 |
 | `graph` | `build_graph`（7 節點的 StateGraph）、`new_state` | 純 |
 | `nodes.classifier` | 關鍵字訊號 → 規則分類（`classify_input`） | 純 |
-| `nodes.judge` | LLM Judge＋rule fallback（`judge_input`、`_run_smart_fallback`） | 外部 LLM |
+| `nodes.judge` | LLM Judge＋rule fallback（`judge_input`、`_run_smart_fallback`）；並行記錄 VA 分數（`_start_va`、`_score_va`） | 外部 LLM、背景執行緒 |
 | `nodes.emotion` | `character_state` 更新與投影成單一 `emotion` | 純 |
 | `nodes.defect` | `action_stance` 抽樣 | 純（隨機） |
 | `nodes.tone` | 組 goal、flow、length、hints 與外顯方式 | 純 |
@@ -95,6 +97,10 @@ flowchart TD
 | `logger` | 寫 `logs/error.log`、`logs/prompts.md`、`logs/memory.md` | 檔案 IO |
 | `scenario_runner` | `SCENARIOS`（15 句）、`CONTINUOUS_SCENARIO`（17 句）與獨立場景執行函式 | 讀 `.env`、打 LLM |
 | `utils` | `clamp` | 純 |
+| `perception.asr` | `StreamingSpeech`：Silero VAD 逐窗、sherpa-onnx 串流 ASR、partial／final 事件、Smart Turn＋靜音保底判停、60 s 上限（移植自 cmu_chat `voice.py`，不含標點、echo guard、narrative idle） | 讀 `AI_models/`、CPU 推論 |
+| `perception.smart_turn` | numpy 版 Whisper log-mel、Smart Turn v3 ONNX → `END_OF_TURN` 機率（輸出是 logit，自己套 sigmoid） | 讀 `AI_models/`、CPU 推論 |
+| `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`stop_capture`，事件格式沿用 cmu_chat） | 同 `asr` |
+| `perception.va_emotion` | `OnnxScorer`、`score_text`：單句 → (V, A, model_sha)，clip 到 1～9（移植自 cmu_chat `emotion.py` 的 scorer） | 讀 `AI_models/`、CPU 推論 |
 
 ### M.2 已無呼叫者或未接線的項目
 
@@ -132,10 +138,11 @@ flowchart TD
 | 資源 | 寫入者 | 說明 |
 |---|---|---|
 | `logs/error.log` | `logger.log_error` | 例外紀錄 |
-| `logs/prompts.md` | `logger.log_prompt` | 每輪 prompt、回覆、姿態、節奏、judge 來源等 |
+| `logs/prompts.md` | `logger.log_prompt` | 每輪 prompt、回覆、姿態、節奏、judge 來源、VA 效價／喚醒等 |
 | `logs/memory.md` | `logger.log_memory_summary` | 每次批次摘要的輸入、輸出、來源（llm／structured_fallback） |
 | OpenRouter API | `providers.OpenRouterProvider` | `urllib` 直連，單次請求逾時 30 秒、最多嘗試 3 次（429／5xx 指數退避） |
 | Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 內部最多嘗試 3 次；外層 `generate*` 失敗再等 3 秒重跑一輪 |
+| `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`cmu_emo_bert/onnx/`（VA）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
 
 ### M.5 手動測試腳本（`scripts/`）
 
@@ -148,6 +155,7 @@ CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM
 | `scripts/test_memory_changes.py` | 自製 assert | `memory_quality`、`writeback` 摘要流程 |
 | `scripts/test_output_parser_contract.py` | 自製 assert | `output_parser.clean_response` 與 provider 清理一致 |
 | `scripts/test_response_finalization.py` | 自製 assert | `validators.finalize_response` 與 fallback |
+| `scripts/test_voice_perception.py` | unittest | `perception.asr` 判停（替身模型）、`voice_session` 切塊與接口、judge 的 VA 欄位；本機有 VA 模型時另跑一次真模型 |
 | `scripts/replay_pipeline.py` | 決策重播 | 見 [replay-pipeline.md](replay-pipeline.md) |
 
 - 2026-12-14 以 `LLM_BACKEND=mock` 執行：前兩支 unittest（11、9 個案例）、`test_output_parser_contract`、`test_response_finalization` 通過；`test_memory_changes` **失敗**於 `test_summarize_worker_preserves_summary_without_extra_calls`——該測試的假 provider 回傳非七區塊摘要，現行 `writeback._summarize_worker` 要求 `memory_quality.is_structured_memory`，因此走 `structured_fallback`，與測試預期的 `llm` 不符（測試較舊，尚未跟上現行行為）。

@@ -136,6 +136,11 @@ class AgentState(TypedDict, total=False):
     judge_source: JudgeSource
     judge_raw_response: str
     judge_error: str
+    # VA 情緒分數（judge 入口並行計算，只記錄、不參與任何判斷）
+    va_valence: float | None
+    va_arousal: float | None
+    va_model_sha: str
+    va_error: str
     system_prompt: str
     emotion_jitter: float
     burst_pending: bool
