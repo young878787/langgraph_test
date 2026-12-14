@@ -217,7 +217,7 @@ def continuous_validation():
                 system_prompt=str(state.get("system_prompt", "")),
                 response=response, action_stance=stance, tone=tone,
                 defect_mode=stance, emotion=curr_emotion,
-                model=config.google_model if config.backend == "google" else config.openrouter_model,
+                model=config.google_model if config.backend == "google" else config.ai_model,
                 temperature=config.temperature,
                 ttfb_ms=state.get("ttfb_ms"),
                 total_ms=state.get("total_ms"),
@@ -390,7 +390,7 @@ def interactive_chat():
                     tone=state.get("tone_hints", ""),
                     defect_mode=state.get("action_stance", "unknown"),
                     emotion=state.get("emotion", 0.0),
-                    model=config.google_model if config.backend == "google" else config.openrouter_model,
+                    model=config.google_model if config.backend == "google" else config.ai_model,
                     temperature=config.temperature,
                     ttfb_ms=state.get("ttfb_ms"),
                     total_ms=state.get("total_ms"),
@@ -578,7 +578,7 @@ def continuous_chat_mode():
                     tone=state.get("tone_hints", ""),
                     defect_mode=stance,
                     emotion=curr_emotion,
-                    model=config.google_model if config.backend == "google" else config.openrouter_model,
+                    model=config.google_model if config.backend == "google" else config.ai_model,
                     temperature=config.temperature,
                     ttfb_ms=state.get("ttfb_ms"),
                     total_ms=state.get("total_ms"),
@@ -640,19 +640,9 @@ def main():
         return
 
     config = AgentConfig()
-    if config.backend == "openrouter":
-        api_key = os.getenv("OPENROUTER_API_KEY", "")
-        if not api_key:
-            print("\n❌ OPENROUTER_API_KEY 未設定！請在 .env 檔案中設定有效的 API Key。")
-            print("   取得方式：https://openrouter.ai/keys")
-            return
-        if len(api_key) < 30:
-            print(f"\n❌ OPENROUTER_API_KEY 格式異常（長度 {len(api_key)}），請檢查 .env 檔案。")
-            return
-        if not api_key.startswith("sk-or-"):
-            print("\n⚠️  OPENROUTER_API_KEY 開頭不是 'sk-or-'，可能不是有效的 OpenRouter Key。")
-            print(f"   當前 Key 開頭: {api_key[:15]}...")
-            print("   請確認 .env 中 OPENROUTER_API_KEY 和 OPENROUTER_MODEL 欄位沒有互換。")
+    if config.backend == "vllm" and not os.getenv("AI_API_URL", ""):
+        print("\n❌ AI_API_URL 未設定！請在 .env 檔案中設定遠端 vLLM 位址。")
+        return
 
     print("\n" + "=" * 70)
     print("🎭 缺陷人格 AI v3 — 連續對話 + 記憶追蹤")

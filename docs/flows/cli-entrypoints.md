@@ -13,8 +13,8 @@ flowchart TD
     Start["main.main"] --> Logs["logger.init_logs<br/>建立 logs/ 與 error.log、prompts.md、memory.md"]
     Logs --> Arg{"sys.argv 含 --continuous"}
     Arg -- "是" --> Cont["⏭️ main.continuous_validation<br/>逐輪進入 turn-pipeline A"]
-    Arg -- "否" --> Key{"AgentConfig.backend == openrouter 且<br/>OPENROUTER_API_KEY 為空或長度 < 30"}
-    Key -- "是" --> Stop["❌ 印出錯誤並結束（key 開頭不是 sk-or- 只警告）"]
+    Arg -- "否" --> Key{"AgentConfig.backend == vllm 且<br/>AI_API_URL 為空"}
+    Key -- "是" --> Stop["❌ 印出錯誤並結束"]
     Key -- "否" --> Menu{"選單輸入（預設 1）"}
     Menu -- "1" --> Cont
     Menu -- "2" --> Inter["⏭️ main.interactive_chat<br/>逐輪進入 I"]
@@ -39,7 +39,7 @@ flowchart TD
 ## I. 單輪：非串流與串流
 
 階段：同步；串流路徑會逐 chunk 印出，並在圖外自行做後處理與 `writeback`。
-串流條件：`AgentConfig.streaming_enabled`（預設 True）**且** `AgentConfig.backend` 為 `google`、`google_ai_studio`、`gemini` 其中之一；其餘後端（含 mock、openrouter）走非串流。
+串流條件：`AgentConfig.streaming_enabled`（預設 True）**且** `AgentConfig.backend` 為 `google`、`google_ai_studio`、`gemini` 其中之一；其餘後端（含 mock、vllm）走非串流。
 只有模式 2、3 有串流；模式 1 一律非串流。
 
 ```mermaid
@@ -63,4 +63,4 @@ flowchart TD
 - 若 `finalize_response` 有重試或 fallback，終端機已印出原始串流內容，之後再追加一行「↪️ 修正後回覆」；寫進 `state["response"]` 與歷史的是修正後版本。
 - `providers.GoogleAIStudioProvider.generate_stream` 失敗時不拋例外，而是 yield 一段「[串流失敗: …]」文字；所以上圖 `Err` 的「是」分支對 Google 後端實務上很少觸發，失敗文字會直接進入 `finalize_response`（長度足夠即視為有效回覆）。
 - 非串流路徑的 `ttfb_ms` 為 None；串流路徑才有數值，`log_prompt` 照單記錄。
-- `providers.OpenRouterProvider.generate_stream`（以及 mock）本身是整段生成後逐字吐出，但因上述條件不會被 `main.py` 用到。
+- `providers.VllmProvider.generate_stream`（以及 mock）本身是整段生成後逐字吐出，但因上述條件不會被 `main.py` 用到。

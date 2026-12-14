@@ -85,7 +85,7 @@ flowchart TD
 | `nodes.tone_performance` | character_state → resolved_emotion → acting_brief → expression_projection | 純 |
 | `nodes.response` | 產生回覆、守門、重試、fallback | 外部 LLM |
 | `nodes.writeback` | 歷史、trigger 計數、長期記憶批次摘要、task status、Live2D／TTS 對應 | 外部 LLM（摘要） |
-| `llm.providers` | `MockProvider`、`OpenRouterProvider`、`GoogleAIStudioProvider`、`get_provider` | 外部服務 |
+| `llm.providers` | `MockProvider`、`VllmProvider`、`GoogleAIStudioProvider`、`get_provider` | 外部服務 |
 | `llm.prompting` | 回覆用 system prompt 組裝（6 個區塊＋字數、近期台詞、摘要、記憶） | 純（詞彙素材有隨機） |
 | `llm.judging` | Judge 的 system／user prompt 與 `VALID_CATEGORIES` | 純 |
 | `llm.judge_validators` | Judge JSON 解析與正規化、rule 版 event_analysis | 純 |
@@ -123,8 +123,8 @@ flowchart TD
 
 | 變數 | 對應欄位 | 預設 |
 |---|---|---|
-| `LLM_BACKEND` | `AgentConfig.backend` | mock（另有 openrouter、google／google_ai_studio／gemini） |
-| `OPENROUTER_API_KEY`、`OPENROUTER_MODEL` | `providers.get_provider`、`AgentConfig.openrouter_model` | 模型 openai/gpt-4o-mini |
+| `LLM_BACKEND` | `AgentConfig.backend` | mock（另有 vllm、google／google_ai_studio／gemini） |
+| `AI_API_URL`、`AI_API_KEY`、`AI_MODEL` | `providers.get_provider`、`AgentConfig.ai_model` | 模型 BIRC-LLM；URL 必填，KEY 可空 |
 | `GOOGLE_API_KEY`、`GOOGLE_MODEL` | `providers.get_provider`、`AgentConfig.google_model` | 模型 gemma-4-31b-it |
 | `REASONING_MODEL` | `AgentConfig.reasoning_model` | 關；開啟時 prompt 允許 `<think>` |
 | `MEMORY_MODEL`、`MEMORY_SUMMARY_THRESHOLD`、`MEMORY_MAX_OUTPUT_TOKENS` | 摘要模型、批次門檻、輸出上限 | gemma-4-31b-it、20、1000 |
@@ -140,7 +140,7 @@ flowchart TD
 | `logs/error.log` | `logger.log_error` | 例外紀錄 |
 | `logs/prompts.md` | `logger.log_prompt` | 每輪 prompt、回覆、姿態、節奏、judge 來源、VA 效價／喚醒等 |
 | `logs/memory.md` | `logger.log_memory_summary` | 每次批次摘要的輸入、輸出、來源（llm／structured_fallback） |
-| OpenRouter API | `providers.OpenRouterProvider` | `urllib` 直連，單次請求逾時 30 秒、最多嘗試 3 次（429／5xx 指數退避） |
+| 遠端 vLLM（OpenAI 相容 `/v1/chat/completions`） | `providers.VllmProvider` | `urllib` 直連，單次請求逾時 30 秒、最多嘗試 3 次（429／5xx 指數退避） |
 | Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 內部最多嘗試 3 次；外層 `generate*` 失敗再等 3 秒重跑一輪 |
 | `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`cmu_emo_bert/onnx/`（VA）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
 

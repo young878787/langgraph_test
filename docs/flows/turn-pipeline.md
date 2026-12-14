@@ -249,7 +249,7 @@ flowchart TD
 | long_long | `AgentConfig.verbose_temperature`（0.92） | `AgentConfig.long_long_max_tokens`（250） | 20 |
 
 - `validators.validate_response_invariants` 只擋正確性（空、過短、fake_praise 時說出「我寫的」類字樣）；人格風格由 `validators.score_style_alignment` 只記錄訊號、不擋。
-- provider 層失敗時不一定回 None：`providers.GoogleAIStudioProvider.generate`／`generate_with_history` 重試後回傳字串「（API 暫時無法回應，請稍後重試）」，`providers.OpenRouterProvider` 空內容時回「（模型未返回内容）」。這些字串長度足夠，**會通過 `validate_response_invariants`**，不會觸發重試或 fallback，`fallback_used` 為 False，並會被當成回覆寫進 `conversation_history`。
+- provider 層失敗時不一定回 None：`providers.GoogleAIStudioProvider.generate`／`generate_with_history` 重試後回傳字串「（API 暫時無法回應，請稍後重試）」，`providers.VllmProvider` 空內容時回「（模型未返回内容）」。這些字串長度足夠，**會通過 `validate_response_invariants`**，不會觸發重試或 fallback，`fallback_used` 為 False，並會被當成回覆寫進 `conversation_history`。
 - 只有 `response._safe_call`／`response._safe_call_with_history` 捕捉到例外（回 None → 空字串）才會走重試與 fallback。
 - 圖路徑下 `ttfb_ms` 恆為 None；串流路徑由 `main.py` 量測。
 

@@ -93,8 +93,11 @@ class MockProvider(LLMProvider):
         return f"（記憶摘要）使用者進行了關於「{topic}」的對話。"
 
 
-class OpenRouterProvider(LLMProvider):
-    def __init__(self, api_key: str, model: str) -> None:
+class VllmProvider(LLMProvider):
+    """遠端 vLLM（OpenAI 相容 /v1/chat/completions）。"""
+
+    def __init__(self, api_url: str, api_key: str, model: str) -> None:
+        self.endpoint = api_url.rstrip("/") + "/v1/chat/completions"
         self.api_key = api_key
         self.model = model
 
@@ -106,6 +109,7 @@ class OpenRouterProvider(LLMProvider):
                     "model": self.model,
                     "messages": messages,
                     "temperature": temperature,
+                    "reasoning_effort": "none",
                 }
                 if max_tokens is not None:
                     payload["max_tokens"] = max_tokens
@@ -113,14 +117,16 @@ class OpenRouterProvider(LLMProvider):
                     payload["response_format"] = response_format
                 data = json.dumps(payload).encode("utf-8")
 
+                headers = {
+                    "Content-Type": "application/json",
+                    "User-Agent": "LangGraph-Agent/1.0",
+                }
+                if self.api_key:
+                    headers["Authorization"] = f"Bearer {self.api_key}"
                 request = urllib.request.Request(
-                    "https://openrouter.ai/api/v1/chat/completions",
+                    self.endpoint,
                     data=data,
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json",
-                        "User-Agent": "LangGraph-Agent/1.0",
-                    },
+                    headers=headers,
                     method="POST",
                 )
 
@@ -152,12 +158,12 @@ class OpenRouterProvider(LLMProvider):
                 if attempt < max_retries - 1 and e.code in [429, 500, 502, 503, 504]:
                     time.sleep(2 ** attempt)
                     continue
-                raise RuntimeError(f"OpenRouter API HTTP Error {e.code}: {body[:200]}") from e
+                raise RuntimeError(f"vLLM API HTTP Error {e.code}: {body[:200]}") from e
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as e:
                 if attempt < max_retries - 1:
                     time.sleep(1)
                     continue
-                raise RuntimeError(f"OpenRouter API request failed: {str(e)}") from e
+                raise RuntimeError(f"vLLM API request failed: {str(e)}") from e
             except Exception as e:
                 if attempt < max_retries - 1:
                     time.sleep(1)
@@ -166,8 +172,6 @@ class OpenRouterProvider(LLMProvider):
         return "（所有重試都失敗）"
 
     def generate(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
-        if not self.api_key:
-            raise RuntimeError("OPENROUTER_API_KEY is required for OpenRouter.")
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -176,8 +180,6 @@ class OpenRouterProvider(LLMProvider):
         return clean_response(raw)
 
     def generate_json(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
-        if not self.api_key:
-            raise RuntimeError("OPENROUTER_API_KEY is required for OpenRouter.")
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -219,10 +221,10 @@ class OpenRouterProvider(LLMProvider):
             return raw.strip() if raw else None
         except Exception as exc:
             log_error(
-                "providers", "OpenRouterProvider.summarize", exc,
+                "providers", "VllmProvider.summarize", exc,
                 {"model": model, "prompt_len": len(prompt)},
             )
-            print(f"⚠️ [記憶摘要] OpenRouter summarize 失敗: {type(exc).__name__}: {exc}")
+            print(f"⚠️ [記憶摘要] vLLM summarize 失敗: {type(exc).__name__}: {exc}")
         return None
 
 
@@ -583,8 +585,11 @@ class GoogleAIStudioProvider(LLMProvider):
 def get_provider(config: AgentConfig) -> LLMProvider:
     backend = (config.backend or "mock").lower()
 
-    if backend == "openrouter":
-        return OpenRouterProvider(os.getenv("OPENROUTER_API_KEY", ""), config.openrouter_model)
+    if backend == "vllm":
+        api_url = os.getenv("AI_API_URL", "")
+        if not api_url:
+            raise RuntimeError("AI_API_URL is required for vLLM.")
+        return VllmProvider(api_url, os.getenv("AI_API_KEY", ""), config.ai_model)
     if backend in ("google", "google_ai_studio", "gemini"):
         return GoogleAIStudioProvider(os.getenv("GOOGLE_API_KEY", ""), config.google_model)
 

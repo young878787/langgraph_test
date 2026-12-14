@@ -149,8 +149,8 @@ class AgentConfig:
         }
     )
     backend: str = field(default_factory=lambda: os.getenv("LLM_BACKEND", "mock"))
-    openrouter_model: str = field(
-        default_factory=lambda: os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
+    ai_model: str = field(
+        default_factory=lambda: os.getenv("AI_MODEL", "BIRC-LLM")
     )
     google_model: str = field(
         default_factory=lambda: os.getenv("GOOGLE_MODEL", "gemma-4-31b-it")
