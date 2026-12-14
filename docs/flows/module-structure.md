@@ -1,0 +1,153 @@
+# 模組結構與依賴
+
+類別：結構檔。箭頭 `A --> B` 的意思是「A 在程式碼裡 `import` B（A 依賴 B）」，不是執行順序；執行順序見 [turn-pipeline.md](turn-pipeline.md)。
+依賴以 `src/agent/` 下所有 `from agent.… import` 掃描得出，未發現循環 import；套件 `__init__.py` 的 re-export 不畫。
+
+## L. 模組依賴
+
+階段：靜態結構，無執行時序。節點名稱是 `src/agent/` 底下的模組（`nodes.<名稱>` 即 `agent.nodes` 套件下的模組、`llm.<名稱>` 即 `agent.llm` 套件下的模組）。
+
+### L.1 入口與圖層
+
+每個 `nodes.*` 與 `state` 都依賴 `config`、`state`（`emotion` 另依賴 `utils.clamp`），圖中省略這些底層邊。
+
+```mermaid
+flowchart TD
+    Main["main.py"] --> Graph["graph"]
+    Main --> Scenario["scenario_runner"]
+    Main --> Response["nodes.response"]
+    Main --> Writeback["nodes.writeback"]
+    Scenario --> Graph
+    Graph --> Judge["nodes.judge"]
+    Graph --> Emotion["nodes.emotion"]
+    Graph --> Defect["nodes.defect"]
+    Graph --> Tone["nodes.tone<br/>含 tone_flow、tone_goal、tone_performance"]
+    Graph --> Response
+    Graph --> Writeback
+    Judge --> Classifier["nodes.classifier"]
+    Graph --> State["state"]
+    State --> Config["config"]
+```
+
+### L.2 節點與 llm、支援層
+
+```mermaid
+flowchart TD
+    Judge["nodes.judge"] --> Judging["llm.judging<br/>與 llm.judge_validators"]
+    Judge --> Providers["llm.providers"]
+    Judge --> TaskStatus["task_status"]
+    Judge --> Logger["logger"]
+    Response["nodes.response"] --> Prompting["llm.prompting"]
+    Response --> Providers
+    Response --> Validators["llm.validators"]
+    Response --> OutputParser["llm.output_parser"]
+    Response --> Logger
+    Writeback["nodes.writeback"] --> Providers
+    Writeback --> MemoryQuality["memory_quality"]
+    Writeback --> OutputParser
+    Writeback --> TaskStatus
+    Writeback --> Logger
+    Tone["nodes.tone_flow"] --> Vocab["llm.vocab"]
+    Prompting --> Vocab
+    Prompting --> OutputParser
+    Prompting --> TaskStatus
+    Providers --> OutputParser
+    Providers --> Logger
+    Judging --> OutputParser
+    Judging --> TaskStatus
+    TaskStatus --> OutputParser
+```
+
+- 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`memory_quality`、`nodes.tone_performance`。
+- `state` 只依賴 `config`；`logger` 只依賴 `state`。
+- `llm.providers` 在 import 時就會載入 `google.genai`；只要 import `agent.nodes` 就會載入，與選用哪個 backend 無關。
+
+## M. 模組職責、設定與外部資源
+
+階段：靜態說明。路徑相對於 repo 根目錄。
+
+### M.1 `src/agent/` 模組職責
+
+| 模組 | 職責 | 純函式／IO |
+|---|---|---|
+| `config` | `AgentConfig` dataclass：關鍵字清單、情緒參數、traits、backend／模型、長度與記憶門檻；模組載入時 `load_dotenv()` | 讀環境變數 |
+| `state` | `AgentState` TypedDict、各 Literal 型別、`STANCE_LABELS`／`STANCE_DESCRIPTIONS`／`STANCE_EMOJI`、`initial_state` | 純 |
+| `graph` | `build_graph`（7 節點的 StateGraph）、`new_state` | 純 |
+| `nodes.classifier` | 關鍵字訊號 → 規則分類（`classify_input`） | 純 |
+| `nodes.judge` | LLM Judge＋rule fallback（`judge_input`、`_run_smart_fallback`） | 外部 LLM |
+| `nodes.emotion` | `character_state` 更新與投影成單一 `emotion` | 純 |
+| `nodes.defect` | `action_stance` 抽樣 | 純（隨機） |
+| `nodes.tone` | 組 goal、flow、length、hints 與外顯方式 | 純 |
+| `nodes.tone_goal` | `decide_response_goal` | 純 |
+| `nodes.tone_flow` | `FLOW_MATRIX` 與 `decide_response_flow` | 純（隨機） |
+| `nodes.tone_performance` | character_state → resolved_emotion → acting_brief → expression_projection | 純 |
+| `nodes.response` | 產生回覆、守門、重試、fallback | 外部 LLM |
+| `nodes.writeback` | 歷史、trigger 計數、長期記憶批次摘要、task status、Live2D／TTS 對應 | 外部 LLM（摘要） |
+| `llm.providers` | `MockProvider`、`OpenRouterProvider`、`GoogleAIStudioProvider`、`get_provider` | 外部服務 |
+| `llm.prompting` | 回覆用 system prompt 組裝（6 個區塊＋字數、近期台詞、摘要、記憶） | 純（詞彙素材有隨機） |
+| `llm.judging` | Judge 的 system／user prompt 與 `VALID_CATEGORIES` | 純 |
+| `llm.judge_validators` | Judge JSON 解析與正規化、rule 版 event_analysis | 純 |
+| `llm.validators` | 回覆守門 `finalize_response`、風格訊號、fallback 台詞 | 純（fallback 台詞有隨機） |
+| `llm.output_parser` | `clean_response`、`smart_truncate` | 純 |
+| `llm.vocab` | 依情緒區間抽詞彙素材（`get_emotion_zone`、`sample_vocab_palette`、`sample_tone_tweak`） | 純（隨機，模組層級去重佇列） |
+| `task_status` | 任務成果事實（`last_task_status`）、fake_praise 判斷、prompt／摘要格式化 | 純 |
+| `memory_quality` | 摘要清理、驗證、結構化 fallback | 純 |
+| `logger` | 寫 `logs/error.log`、`logs/prompts.md`、`logs/memory.md` | 檔案 IO |
+| `scenario_runner` | `SCENARIOS`（15 句）、`CONTINUOUS_SCENARIO`（17 句）與獨立場景執行函式 | 讀 `.env`、打 LLM |
+| `utils` | `clamp` | 純 |
+
+### M.2 已無呼叫者或未接線的項目
+
+以下為掃描 `main.py`、`scripts/`、`src/` 的結果（測試腳本引用不算正式呼叫）：
+
+| 項目 | 現況 |
+|---|---|
+| `memory`（`src/agent/memory.py`） | 檔頭標示 DEPRECATED，沒有任何 import |
+| `src/agent/nodes/tone.py備份` | 被 git 追蹤的備份檔，沒有 import；副檔名非 `.py`，lint 與行數檢查不處理 |
+| `prompting.build_memory_context`、`prompting.build_contents_for_gemini`、`logger.log_raw_io` | 只有定義，沒有呼叫 |
+| `validators.is_on_strategy` | 只被 `llm/__init__` re-export 與 `scripts/test_response_finalization.py` 使用 |
+| `AgentConfig.short_chance`、`long_chance`、`long_long_chance`、`burst_threshold`、`retry_temperature`、`avoid_markers` | 只有定義，沒有任何讀取（`.env.example` 的 `SHORT_CHANCE` 等亦無作用） |
+| state 的 `emotion_decay`、`volatility`、`defect_intensity`、`emotion_jitter`、`burst_pending` | 由 `state.initial_state`／`writeback` 寫入，沒有節點讀取 |
+| state 的 `stream_phase`、`chat_vibe` | `prompting` 會讀，但沒有任何程式寫入非預設值，恆為 `unknown`／空字串 |
+| state 的 `artifact_observation` | `task_status.build_task_status` 會讀，但正式流程沒有寫入（只有測試注入），因此成果是否產出只會是 policy 推定或 unknown |
+| `providers.MockProvider.generate` 的「策略：…」分支 | 對應舊版 prompt；現行 prompt 不含這些字樣，mock 回覆恆為預設台詞 |
+| `AgentConfig.streaming_enabled` | 只在 `main.py` 與 backend 條件一起判斷，且只有 Google 系 backend 會真的串流 |
+
+### M.3 環境變數（`.env.example`）
+
+| 變數 | 對應欄位 | 預設 |
+|---|---|---|
+| `LLM_BACKEND` | `AgentConfig.backend` | mock（另有 openrouter、google／google_ai_studio／gemini） |
+| `OPENROUTER_API_KEY`、`OPENROUTER_MODEL` | `providers.get_provider`、`AgentConfig.openrouter_model` | 模型 openai/gpt-4o-mini |
+| `GOOGLE_API_KEY`、`GOOGLE_MODEL` | `providers.get_provider`、`AgentConfig.google_model` | 模型 gemma-4-31b-it |
+| `REASONING_MODEL` | `AgentConfig.reasoning_model` | 關；開啟時 prompt 允許 `<think>` |
+| `MEMORY_MODEL`、`MEMORY_SUMMARY_THRESHOLD`、`MEMORY_MAX_OUTPUT_TOKENS` | 摘要模型、批次門檻、輸出上限 | gemma-4-31b-it、20、1000 |
+| `JUDGE_TEMPERATURE`、`JUDGE_MAX_OUTPUT_TOKENS` | Judge 取樣設定 | 0.1、150 |
+| `VERBOSE_TEMPERATURE` | long／long_long 的 temperature | 0.92 |
+| `SHORT_MAX_TOKENS`、`MEDIUM_MAX_TOKENS`、`LONG_MAX_TOKENS`、`LONG_LONG_MAX_TOKENS` | 各長度的輸出上限 | 50、90、150、250 |
+| `RANDOM_SEED` | 由 `main.py`、`scenario_runner` 讀取並設種子 | 空（不固定） |
+
+### M.4 外部資源
+
+| 資源 | 寫入者 | 說明 |
+|---|---|---|
+| `logs/error.log` | `logger.log_error` | 例外紀錄 |
+| `logs/prompts.md` | `logger.log_prompt` | 每輪 prompt、回覆、姿態、節奏、judge 來源等 |
+| `logs/memory.md` | `logger.log_memory_summary` | 每次批次摘要的輸入、輸出、來源（llm／structured_fallback） |
+| OpenRouter API | `providers.OpenRouterProvider` | `urllib` 直連，單次請求逾時 30 秒、最多嘗試 3 次（429／5xx 指數退避） |
+| Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 內部最多嘗試 3 次；外層 `generate*` 失敗再等 3 秒重跑一輪 |
+
+### M.5 手動測試腳本（`scripts/`）
+
+CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM_BACKEND=mock` 避免真的呼叫外部 API。
+
+| 腳本 | 形式 | 涵蓋 |
+|---|---|---|
+| `scripts/test_emotion_architecture.py` | unittest | emotion、tone、judge 解析、prompt 組裝 |
+| `scripts/test_judge_task_facts.py` | unittest | judge fallback、task status、fake_praise、emotion gate |
+| `scripts/test_memory_changes.py` | 自製 assert | `memory_quality`、`writeback` 摘要流程 |
+| `scripts/test_output_parser_contract.py` | 自製 assert | `output_parser.clean_response` 與 provider 清理一致 |
+| `scripts/test_response_finalization.py` | 自製 assert | `validators.finalize_response` 與 fallback |
+| `scripts/replay_pipeline.py` | 決策重播 | 見 [replay-pipeline.md](replay-pipeline.md) |
+
+- 2026-12-14 以 `LLM_BACKEND=mock` 執行：前兩支 unittest（11、9 個案例）、`test_output_parser_contract`、`test_response_finalization` 通過；`test_memory_changes` **失敗**於 `test_summarize_worker_preserves_summary_without_extra_calls`——該測試的假 provider 回傳非七區塊摘要，現行 `writeback._summarize_worker` 要求 `memory_quality.is_structured_memory`，因此走 `structured_fallback`，與測試預期的 `llm` 不符（測試較舊，尚未跟上現行行為）。

@@ -4,8 +4,13 @@
 
 | 檔名 | 類別 | 內容 | 章節字母 |
 |---|---|---|---|
+| [turn-pipeline.md](turn-pipeline.md) | 流程檔 | 單輪 `graph.invoke`：judge → emotion → stance → tone → respond → writeback，含 judge fallback、守門、記憶摘要 | A–G |
+| [cli-entrypoints.md](cli-entrypoints.md) | 流程檔 | `main.py` 模式選擇與單輪串流／非串流 | H–I |
+| [replay-pipeline.md](replay-pipeline.md) | 流程檔 | `scripts/replay_pipeline.py` 決策管線重播 | J |
+| [ci-lint.md](ci-lint.md) | 流程檔 | GitHub Actions lint workflow | K |
+| [module-structure.md](module-structure.md) | 結構檔 | 模組 import 依賴、職責、設定、外部資源、手動測試腳本 | L–M |
 
-下一個可用字母：A
+下一個可用字母：N
 
 ## 5.1 何時畫圖
 
