@@ -97,6 +97,8 @@ class StreamingSpeech:
         self.pre = deque(maxlen=math.ceil(PRE_ROLL_SECONDS * SAMPLE_RATE / self.window))
         # The utterance's audio for Smart Turn, bounded to its last 8 s.
         self.turn_audio = deque(maxlen=math.ceil(TURN_AUDIO_SAMPLES / self.window))
+        # The same last-8-s audio of each "final", by utterance_id, for the caller to take (speech emotion).
+        self.final_audio: dict[str, np.ndarray] = {}
         self.carry = np.zeros(0, dtype=np.float32)
         self.stream = None
         self.speech_samples = self.silence_samples = self.total_samples = 0
@@ -143,6 +145,8 @@ class StreamingSpeech:
             if self.speech_samples >= MIN_SPEECH_SECONDS * SAMPLE_RATE:
                 if text:
                     kind = "unsubmitted" if reason in {"limit", "disconnect"} else "final"
+                    if kind == "final":
+                        self.final_audio[self.utterance_id] = np.concatenate(list(self.turn_audio))
                     events.append({"type": kind, "utterance_id": self.utterance_id, "text": text, "reason": reason,
                                    "turn_prob": self.turn_prob})
                 else:

@@ -60,7 +60,7 @@ flowchart TD
 ```
 
 - 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`memory_quality`、`nodes.tone_performance`、`perception.*`。
-- `perception` 子套件只在內部互相 import（`voice_session` → `asr` → `smart_turn`，`asr` 在函式內延遲 import `smart_turn`），`__init__.py` 為空、不 re-export；除了 `nodes.judge` 的延遲 import，沒有其他模組 import `perception`。語音模組目前沒有呼叫端（沒有前端、`main.py` 沒有語音模式）。
+- `perception` 子套件只在內部互相 import（`voice_session` → `asr` → `smart_turn`，`asr` 在函式內延遲 import `smart_turn`，`voice_session` 在函式內延遲 import `speech_emotion`），`__init__.py` 為空、不 re-export；除了 `nodes.judge` 的延遲 import，沒有其他模組 import `perception`。語音模組目前沒有呼叫端（沒有前端、`main.py` 沒有語音模式）。
 - `state` 只依賴 `config`；`logger` 只依賴 `state`。
 - `llm.providers` 在 import 時就會載入 `google.genai`；只要 import `agent.nodes` 就會載入，與選用哪個 backend 無關。
 
@@ -99,7 +99,8 @@ flowchart TD
 | `utils` | `clamp` | 純 |
 | `perception.asr` | `StreamingSpeech`：Silero VAD 逐窗、sherpa-onnx 串流 ASR、partial／final 事件、Smart Turn＋靜音保底判停、60 s 上限（移植自 cmu_chat `voice.py`，不含標點、echo guard、narrative idle） | 讀 `AI_models/`、CPU 推論 |
 | `perception.smart_turn` | numpy 版 Whisper log-mel、Smart Turn v3 ONNX → `END_OF_TURN` 機率（輸出是 logit，自己套 sigmoid） | 讀 `AI_models/`、CPU 推論 |
-| `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`stop_capture`，事件格式沿用 cmu_chat） | 同 `asr` |
+| `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`stop_capture`，事件格式沿用 cmu_chat）；每個 final 交給 `speech-emotion` 背景執行緒，結果以之後的 `speech_emotion` 事件送出（決策見 [0003](../decisions/0003-speech-emotion.md)） | 同 `asr`、背景執行緒 |
+| `perception.speech_emotion` | `OnnxScorer`、`score_audio`：一句的最後 ≤8 s 音訊 → 9 類機率、top、model_sha（emotion2vec_plus_base 自行匯出的 fp32 ONNX） | 讀 `AI_models/`、CPU 推論 |
 | `perception.va_emotion` | `OnnxScorer`、`score_text`：單句 → (V, A, model_sha)，clip 到 1～9（移植自 cmu_chat `emotion.py` 的 scorer） | 讀 `AI_models/`、CPU 推論 |
 
 ### M.2 已無呼叫者或未接線的項目
@@ -155,7 +156,7 @@ CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM
 | `scripts/test_memory_changes.py` | 自製 assert | `memory_quality`、`writeback` 摘要流程 |
 | `scripts/test_output_parser_contract.py` | 自製 assert | `output_parser.clean_response` 與 provider 清理一致 |
 | `scripts/test_response_finalization.py` | 自製 assert | `validators.finalize_response` 與 fallback |
-| `scripts/test_voice_perception.py` | unittest | `perception.asr` 判停（替身模型）、`voice_session` 切塊與接口、judge 的 VA 欄位；本機有 VA 模型時另跑一次真模型 |
+| `scripts/test_voice_perception.py` | unittest | `perception.asr` 判停（替身模型）、`voice_session` 切塊與接口、`speech_emotion` 事件（替身 scorer）、judge 的 VA 欄位；本機有 VA／語音情緒模型時另跑真模型 |
 | `scripts/replay_pipeline.py` | 決策重播 | 見 [replay-pipeline.md](replay-pipeline.md) |
 
 - 2026-12-14 以 `LLM_BACKEND=mock` 執行：前兩支 unittest（11、9 個案例）、`test_output_parser_contract`、`test_response_finalization` 通過；`test_memory_changes` **失敗**於 `test_summarize_worker_preserves_summary_without_extra_calls`——該測試的假 provider 回傳非七區塊摘要，現行 `writeback._summarize_worker` 要求 `memory_quality.is_structured_memory`，因此走 `structured_fallback`，與測試預期的 `llm` 不符（測試較舊，尚未跟上現行行為）。

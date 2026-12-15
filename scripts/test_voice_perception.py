@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -14,7 +15,7 @@ if str(SRC) not in sys.path:
 
 from agent.config import AgentConfig
 from agent.nodes.judge import judge_input
-from agent.perception import va_emotion
+from agent.perception import speech_emotion, va_emotion
 from agent.perception.asr import StreamingSpeech
 from agent.perception.va_emotion import EmotionUnavailable
 from agent.perception.voice_session import VoiceSession
@@ -221,9 +222,17 @@ def normalized(events: list[dict]) -> list[dict]:
     return out
 
 
+def fake_emotion(audio) -> dict:
+    return {"top": "neutral", "scores": {"neutral": 1.0}, "model_sha": "fakesha22222", "samples": len(audio)}
+
+
+def without_emotion(events: list[dict]) -> list[dict]:
+    return [e for e in events if e["type"] != "speech_emotion"]
+
+
 class VoiceSessionTests(unittest.TestCase):
-    def make_session(self, prob: float = 0.0) -> VoiceSession:
-        return VoiceSession(lambda: StreamingSpeech(FakeRecognizer(None), FakeVad(), FakeTurn(prob)))
+    def make_session(self, prob: float = 0.0, scorer=fake_emotion) -> VoiceSession:
+        return VoiceSession(lambda: StreamingSpeech(FakeRecognizer(None), FakeVad(), FakeTurn(prob)), scorer)
 
     def run_chunks(self, data: bytes, size: int, prob: float) -> list[dict]:
         session = self.make_session(prob)
@@ -247,7 +256,11 @@ class VoiceSessionTests(unittest.TestCase):
             self.assertEqual(reference[-1]["type"], "capture_stopped")
             for size in (1, 511, 1600, 4000):
                 with self.subTest(prob=prob, size=size):
-                    self.assertEqual(self.run_chunks(data, size, prob), reference)
+                    events = self.run_chunks(data, size, prob)
+                    # speech_emotion timing depends on the background thread; its content and order do not.
+                    self.assertEqual(without_emotion(events), without_emotion(reference))
+                    self.assertEqual([e for e in events if e["type"] == "speech_emotion"],
+                                     [e for e in reference if e["type"] == "speech_emotion"])
 
     def test_feed_before_start_is_a_protocol_error(self) -> None:
         events = self.make_session().feed_pcm16(pcm16(ones(160)))
@@ -270,6 +283,81 @@ class VoiceSessionTests(unittest.TestCase):
         self.assertEqual(session.stop_capture(), [])
         with self.assertRaises(ValueError):
             session.stop_capture("limit")
+
+
+def emotions(events: list[dict]) -> list[dict]:
+    return [e for e in events if e["type"] == "speech_emotion"]
+
+
+ONE_TURN = np.concatenate((0.5 * ones(3200), zeros(4800)))  # Smart Turn 替身回 0.9：0.3 s 靜音即定稿
+
+
+class SpeechEmotionSessionTests(unittest.TestCase):
+    def start(self, scorer) -> VoiceSession:
+        session = VoiceSession(lambda: StreamingSpeech(FakeRecognizer(), FakeVad(), FakeTurn(0.9)), scorer)
+        self.assertTrue(session.start_capture())
+        return session
+
+    def test_engine_hands_over_the_last_8_seconds_of_finals_only(self) -> None:
+        engine, _, _ = make_engine(prob=0.9)
+        audio = np.concatenate((np.linspace(0.06, 0.9, 10 * SR, dtype=np.float32), zeros(4800)))
+        done = finals(engine.feed(audio))
+        self.assertEqual(len(done), 1)
+        np.testing.assert_array_equal(engine.final_audio[done[0]["utterance_id"]], audio[-8 * SR:])
+        engine, _, _ = make_engine()
+        engine.feed(ones(3200))
+        self.assertTrue(any(e["type"] == "unsubmitted" for e in engine.finish("disconnect")))
+        self.assertEqual(engine.final_audio, {})
+
+    def test_final_is_not_delayed_and_its_emotion_follows(self) -> None:
+        release, calls = threading.Event(), []
+
+        def slow(audio) -> dict:
+            calls.append(len(audio))
+            release.wait(5)
+            return fake_emotion(audio)
+
+        session = self.start(slow)
+        events = session.feed_pcm16(pcm16(ONE_TURN))
+        done = finals(events)
+        self.assertEqual(len(done), 1)
+        self.assertEqual(emotions(events), [])
+        release.set()
+        events = session.stop_capture()
+        self.assertEqual(emotions(events), [{
+            "type": "speech_emotion", "utterance_id": done[0]["utterance_id"], "top": "neutral",
+            "scores": {"neutral": 1.0}, "model_sha": "fakesha22222", "samples": len(ONE_TURN), "error": "",
+        }])
+        self.assertEqual(events[-1]["type"], "capture_stopped")
+        self.assertEqual(calls, [len(ONE_TURN)])
+
+    def test_scorer_error_is_reported_and_capture_continues(self) -> None:
+        def broken(audio) -> dict:
+            raise speech_emotion.SpeechEmotionUnavailable("缺少本機語音情緒模型檔：X:/e2v.onnx")
+
+        session = self.start(broken)
+        events = session.feed_pcm16(pcm16(ONE_TURN)) + session.feed_pcm16(pcm16(ONE_TURN))
+        events += session.stop_capture()
+        self.assertEqual(len(finals(events)), 2)
+        got = emotions(events)
+        self.assertEqual([e["utterance_id"] for e in got], [e["utterance_id"] for e in finals(events)])
+        for e in got:
+            self.assertEqual((e["top"], e["scores"], e["model_sha"]), ("", {}, ""))
+            self.assertIn("X:/e2v.onnx", e["error"])
+
+    def test_disconnect_drops_pending_results(self) -> None:
+        release = threading.Event()
+
+        def slow(audio) -> dict:
+            release.wait(5)
+            return fake_emotion(audio)
+
+        session = self.start(slow)
+        events = session.feed_pcm16(pcm16(ONE_TURN)) + session.stop_capture("disconnect")
+        release.set()
+        self.assertEqual(len(finals(events)), 1)
+        self.assertEqual(emotions(events), [])
+        self.assertEqual(events[-1]["type"], "capture_stopped")
 
 
 VALID_NORMAL_JUDGE = """{
@@ -354,6 +442,17 @@ class RealScorerTests(unittest.TestCase):
         valence, arousal, sha = va_emotion.score_text("我今天被老闆罵了，好難過")
         self.assertEqual(sha, "5858bf5a1a33")
         self.assertTrue(1.0 <= valence <= 9.0 and 1.0 <= arousal <= 9.0)
+
+
+@unittest.skipUnless((speech_emotion.MODEL_DIR / speech_emotion.ONNX_FILE).is_file(), "本機沒有語音情緒模型檔")
+class RealSpeechEmotionTests(unittest.TestCase):
+    def test_real_model_scores_are_a_distribution(self) -> None:
+        audio = (0.1 * np.sin(2 * np.pi * 220 * np.arange(2 * SR) / SR)).astype(np.float32)
+        result = speech_emotion.score_audio(audio)
+        self.assertEqual(result["model_sha"], "9f9c87338e40")
+        self.assertEqual(tuple(result["scores"]), speech_emotion.LABELS)
+        self.assertAlmostEqual(sum(result["scores"].values()), 1.0, places=5)
+        self.assertEqual(result["top"], max(result["scores"], key=result["scores"].get))
 
 
 if __name__ == "__main__":
