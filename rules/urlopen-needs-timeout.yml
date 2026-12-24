@@ -1,0 +1,21 @@
+id: urlopen-needs-timeout
+language: python
+severity: error
+message: urlopen 必須明寫 timeout=（docs/guides/concurrency.md S4）
+note: |
+  為什麼：urllib 預設沒有逾時，遠端不回應時呼叫端會一直卡住。
+  正確做法：urllib.request.urlopen(request, timeout=...)，逾時走既有的重試或降級。
+files:
+  - "**/*.py"
+rule:
+  kind: call
+  all:
+    - has:
+        field: function
+        regex: ^((urllib\.)?request\.)?urlopen$
+    - not:
+        has:
+          field: arguments
+          has:
+            kind: keyword_argument
+            has: { field: name, regex: ^timeout$ }

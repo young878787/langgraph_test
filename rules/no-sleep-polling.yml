@@ -1,0 +1,20 @@
+id: no-sleep-polling
+language: python
+severity: error
+message: 不得在 while 迴圈裡用 sleep 輪詢（docs/guides/concurrency.md S5）
+note: |
+  為什麼：固定間隔輪詢會多出最多一個間隔的延遲，也無法在新事件到達時立刻取消重排。
+  正確做法：等 Event／Condition／Queue.get()，或排定「下一次到期時間」。有次數上限的重試退避用 for 迴圈。
+files:
+  - "**/*.py"
+rule:
+  any:
+    - pattern: time.sleep($$$)
+    - pattern: asyncio.sleep($$$)
+  inside:
+    kind: while_statement
+    stopBy:
+      any:
+        - kind: function_definition
+        - kind: lambda
+        - kind: while_statement

@@ -1,0 +1,22 @@
+id: urlopen-needs-timeout
+snapshots:
+  "body = urlopen(request).read()\n":
+    labels:
+    - source: urlopen(request)
+      style: primary
+      start: 7
+      end: 23
+    - source: urlopen
+      style: secondary
+      start: 7
+      end: 14
+  "with urllib.request.urlopen(request) as response:\n    pass\n":
+    labels:
+    - source: urllib.request.urlopen(request)
+      style: primary
+      start: 5
+      end: 36
+    - source: urllib.request.urlopen
+      style: secondary
+      start: 5
+      end: 27

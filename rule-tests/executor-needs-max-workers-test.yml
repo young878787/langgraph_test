@@ -1,0 +1,11 @@
+id: executor-needs-max-workers
+valid:
+  - |
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="judge-va")
+invalid:
+  - |
+    pool = ThreadPoolExecutor()
+  - |
+    pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="x")
+  - |
+    pool = futures.ProcessPoolExecutor()

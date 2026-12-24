@@ -1,0 +1,13 @@
+id: urlopen-needs-timeout
+valid:
+  - |
+    with urllib.request.urlopen(request, timeout=30) as response:
+        pass
+  - |
+    body = urlopen(request, timeout=30).read()
+invalid:
+  - |
+    with urllib.request.urlopen(request) as response:
+        pass
+  - |
+    body = urlopen(request).read()

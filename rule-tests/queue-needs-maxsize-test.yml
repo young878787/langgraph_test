@@ -1,0 +1,17 @@
+id: queue-needs-maxsize
+valid:
+  - |
+    q = asyncio.Queue(maxsize=8)
+  - |
+    q = queue.Queue(8)
+  - |
+    q = asyncio.Queue(maxsize=MAX_CLAUSES)
+invalid:
+  - |
+    q = asyncio.Queue()
+  - |
+    q = Queue(maxsize=0)
+  - |
+    q = queue.PriorityQueue(-1)
+  - |
+    q = queue.SimpleQueue()

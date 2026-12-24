@@ -1,0 +1,54 @@
+id: queue-needs-maxsize
+snapshots:
+  "q = Queue(maxsize=0)\n":
+    labels:
+    - source: Queue(maxsize=0)
+      style: primary
+      start: 4
+      end: 20
+    - source: Queue
+      style: secondary
+      start: 4
+      end: 9
+    - source: (maxsize=0)
+      style: secondary
+      start: 9
+      end: 20
+  "q = asyncio.Queue()\n":
+    labels:
+    - source: asyncio.Queue()
+      style: primary
+      start: 4
+      end: 19
+    - source: asyncio.Queue
+      style: secondary
+      start: 4
+      end: 17
+    - source: ()
+      style: secondary
+      start: 17
+      end: 19
+  "q = queue.PriorityQueue(-1)\n":
+    labels:
+    - source: queue.PriorityQueue(-1)
+      style: primary
+      start: 4
+      end: 27
+    - source: queue.PriorityQueue
+      style: secondary
+      start: 4
+      end: 23
+    - source: (-1)
+      style: secondary
+      start: 23
+      end: 27
+  "q = queue.SimpleQueue()\n":
+    labels:
+    - source: queue.SimpleQueue()
+      style: primary
+      start: 4
+      end: 23
+    - source: queue.SimpleQueue
+      style: secondary
+      start: 4
+      end: 21

@@ -1,0 +1,22 @@
+id: queue-needs-maxsize
+language: python
+severity: error
+message: 佇列必須有大於 0 的上限，不得用 SimpleQueue（docs/guides/concurrency.md S3）
+note: |
+  為什麼：Queue() 與 maxsize=0 都是無上限，消費端變慢時延遲與記憶體會一直累積。
+  正確做法：Queue(maxsize=N)，並在註解寫明滿載時是等待、丟最舊或拒收。
+files:
+  - "**/*.py"
+rule:
+  kind: call
+  any:
+    - has:
+        field: function
+        regex: ^(queue\.)?SimpleQueue$
+    - all:
+        - has:
+            field: function
+            regex: ^((asyncio|queue)\.)?(Queue|LifoQueue|PriorityQueue)$
+        - has:
+            field: arguments
+            regex: ^\(\s*((maxsize\s*=\s*)?(0|-\s*\d+)\s*,?)?\s*\)$

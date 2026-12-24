@@ -1,0 +1,25 @@
+id: no-sleep-polling
+valid:
+  - |
+    for attempt in range(3):
+        time.sleep(2 ** attempt)
+  - |
+    while True:
+        item = await queue.get()
+  - |
+    while running:
+        def delay():
+            time.sleep(1)
+invalid:
+  - |
+    while not ready:
+        time.sleep(0.1)
+  - |
+    while True:
+        if done():
+            break
+        await asyncio.sleep(0.1)
+  - |
+    while True:
+        for item in items:
+            time.sleep(1)
