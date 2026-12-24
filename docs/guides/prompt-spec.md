@@ -106,7 +106,7 @@
 
 | 參數 | 值 | 說明 |
 |---|---|---|
-| `temperature` | 0.8 | 保留口語變化 |
+| `temperature` | 0.8（基準） | 保留口語變化；隨情緒即時調整，見[專案契約](project-contract.md) C8 |
 | `max_completion_tokens` | 必填 | 依底線句數上限換算，留餘裕 |
 | `stream` | `True` | 首段 TTS 依串流切句送出 |
 | `presence_penalty` | 0.4 | 降低跨句重複 |

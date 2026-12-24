@@ -1,6 +1,6 @@
 # ADR 索引
 
-ADR 只記「為什麼」。**現行規則看 `docs/guides/coding-style.md`、`docs/guides/testing.md` 與 lint**；要知道理由或要推翻規則時，先在這裡找到相關的 ADR 再打開。
+ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-contract.md`，現行規則看 `docs/guides/coding-style.md`、`docs/guides/testing.md` 與 lint**；要知道理由或要推翻規則時，先在這裡找到相關的 ADR 再打開。
 
 - **被修改／取代**：後來修改或取代這份部分內容的 ADR。
 - **強制方式**：違反時會擋下來的檢查（寫法見下）；`—` 表示只靠文字或人工。
@@ -11,6 +11,9 @@ ADR 只記「為什麼」。**現行規則看 `docs/guides/coding-style.md`、`d
 | [0001](0001-docs-structure.md) | 文件結構 | 採用 | 文件 | — | — |
 | [0002](0002-voice-perception-and-va.md) | 語音輸入判停與 VA 情緒記錄 | 採用 | 語音、情緒 | — | `test:scripts/test_voice_perception.py` |
 | [0003](0003-speech-emotion.md) | 語音情緒（emotion2vec）與 ASR 並行記錄 | 採用 | 語音、情緒 | — | `test:scripts/test_voice_perception.py` |
+| [0004](0004-project-contract.md) | 專案契約：目標、邊界與短期上下文 | 採用 | 專案 | — | — |
+| [0005](0005-no-semantic-event-classification.md) | 不做語意事件分類，改為回覆後自由解讀 | 採用 | 情緒 | — | — |
+| [0006](0006-proactive-contact-and-sleep.md) | 長時間主動找人與作息 | 採用 | 生命週期 | — | — |
 
 ## 引用寫法
 
