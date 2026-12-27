@@ -41,8 +41,6 @@ class FailedReplyTests(unittest.TestCase):
                     with isolated(http_):
                         state = new_state(AgentConfig())
                         state["conversation_history"] = history(turns)
-                        if "memory_summary_buffer" in state:
-                            state["memory_summary_buffer"] = history(turns)
                         state = run_turn(state)
                     self.assertEqual(state["response"], "")
                     self.assertEqual(state["conversation_history"], history(turns))

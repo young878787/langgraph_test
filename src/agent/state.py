@@ -147,9 +147,6 @@ class AgentState(TypedDict, total=False):
     emotion_jitter: float
     burst_pending: bool
     conversation_history: List[Dict[str, str]]
-    memory_summary_buffer: List[Dict[str, str]]
-    long_term_memory: str
-    pending_summary: dict
     turn_count: int
     memory_enabled: bool
     last_category: Category
@@ -160,8 +157,14 @@ class AgentState(TypedDict, total=False):
     response_validation: Dict[str, object]
     artifact_observation: Dict[str, object]
     response_length: ResponseLength
+    # 本輪回覆實際使用的後端類別、模型、溫度與輸出上限；streamed 表示文字真的分段送出
+    llm_backend: str
+    llm_model: str
+    temperature: float
+    streamed: bool
     max_tokens: int
-    ttfb_ms: float
+    # 從使用者送出到第一段文字出現、到整輪結束；沒有送出文字時 ttfb_ms 為 None
+    ttfb_ms: float | None
     total_ms: float
     provider_history_count: int
     provider_history_preview: str
@@ -205,9 +208,6 @@ def initial_state(config: AgentConfig) -> AgentState:
         "emotion_jitter": config.emotion_jitter,
         "burst_pending": False,
         "conversation_history": [],
-        "memory_summary_buffer": [],
-        "long_term_memory": "",
-        "pending_summary": {},
         "last_task_status": {},
         "turn_count": 0,
         "memory_enabled": config.memory_enabled,

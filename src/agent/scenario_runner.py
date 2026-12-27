@@ -105,6 +105,8 @@ def run_scenarios() -> None:
         response = state.get("response", "")
         for i in range(0, len(response), 76):
             print(f"│   {response[i:i+76]}")
+        if not response:
+            print(f"│   ⚠️ 沒有取得回覆（{state.get('response_error', '')[:120]}）")
         print(f"└{'─'*76}┘")
         print()
 
@@ -130,10 +132,8 @@ def run_continuous_scenario() -> None:
         state["turn_count"] = index
         try:
             state = graph.invoke(state)
-        except Exception:
-            print(f"│ ⚠️ 第 {index} 輪 API 錯誤，使用降級回應")
-            state["response"] = "（AI 暫時故障中...哼，才不是我的問題！）"
-            state["action_stance"] = "deadpan"
+        except Exception as e:
+            state.update(response="", response_outcome="failed", response_error=f"{type(e).__name__}: {e}")
 
         curr_emotion = state.get("emotion", prev_emotion)
         emotion_delta = curr_emotion - prev_emotion
@@ -170,7 +170,9 @@ def run_continuous_scenario() -> None:
               f"姿態: {stance} | 觸發: {trigger or '無'}")
         print("│")
         response = state.get("response", "")
-        print("│ 🤖 AI: ", end="")
+        if not response:
+            print(f"│ ⚠️ 沒有取得回覆，這一輪不記入歷史（{state.get('response_error', '')[:120]}）")
+        print("│ 🤖 AI: ", end="" if response else "\n")
         for i in range(0, len(response), 72):
             if i == 0:
                 print(f"{response[i:i+72]}")
@@ -186,17 +188,6 @@ def run_continuous_scenario() -> None:
     ch_final = state.get("conversation_history", [])
     final_turns = len([e for e in ch_final if e["role"] == "user"])
     print(f"📊 連續對話完成: {final_turns} 輪 | 最終情緒: {final_emotion:+.3f}")
-
-    # ── 兼容舊版背景摘要線程（新版批次摘要會同步寫入 memory.md） ──
-    pending = state.get("pending_summary", {})
-    thread = pending.get("thread")
-    if thread and thread.is_alive():
-        print("⏳ 等待記憶摘要線程完成...", end="", flush=True)
-        thread.join(timeout=10)
-        if thread.is_alive():
-            print(" ⚠️  逾時，摘要可能未完成")
-        else:
-            print(" ✅")
 
     bars = max(0, min(20, int((final_emotion + 1.0) / 2.0 * 20)))
     bar = "▓" * bars + "░" * (20 - bars)

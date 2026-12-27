@@ -18,11 +18,11 @@ for path in (ROOT, ROOT / "src"):
 with patch("dotenv.load_dotenv", lambda *args, **kwargs: False):
     import agent.config  # noqa: F401  模組載入時會讀 .env，測試不得受本機設定影響
 
-from agent import logger
+from agent import history_store, logger
 from agent.perception import va_emotion
 
 VLLM_ENV = {"LLM_BACKEND": "vllm", "AI_API_URL": "http://fake.invalid", "AI_API_KEY": "", "AI_MODEL": "fake-model"}
-SETTING_NAMES = {*VLLM_ENV, "GOOGLE_API_KEY", "GOOGLE_MODEL", "MEMORY_MODEL", "MEMORY_SUMMARY_THRESHOLD", "RANDOM_SEED",
+SETTING_NAMES = {*VLLM_ENV, "GOOGLE_API_KEY", "GOOGLE_MODEL", "RANDOM_SEED",
                  "VERBOSE_TEMPERATURE", "SHORT_MAX_TOKENS", "MEDIUM_MAX_TOKENS", "LONG_MAX_TOKENS", "REASONING_MODEL"}
 JUDGE_JSON = json.dumps({
     "category": "normal", "event_type": "question", "intensity": 0.3, "risk": 0.0, "relationship_signal": "neutral",
@@ -94,9 +94,9 @@ def isolated(http=None, env=None, clock: FakeClock | None = None):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         folder = Path(tmp)
         stack.enter_context(patch.object(logger, "LOG_DIR", folder))
-        for name in ("ERROR_LOG", "PROMPT_MD", "MEMORY_MD"):
-            if hasattr(logger, name):
-                stack.enter_context(patch.object(logger, name, folder / getattr(logger, name).name))
+        for name in ("ERROR_LOG", "PROMPT_MD"):
+            stack.enter_context(patch.object(logger, name, folder / getattr(logger, name).name))
+        stack.enter_context(patch.object(history_store, "HISTORY_PATH", folder / "data" / "chat_history.json"))
         clean = {name: value for name, value in os.environ.items() if name not in SETTING_NAMES}
         stack.enter_context(patch.dict("os.environ", {**clean, **(VLLM_ENV if env is None else env)}, clear=True))
         stack.enter_context(patch.object(va_emotion, "score_text", lambda text: (5.0, 5.0, "fakesha")))
@@ -104,6 +104,7 @@ def isolated(http=None, env=None, clock: FakeClock | None = None):
         clock = clock or FakeClock()
         stack.enter_context(patch("time.sleep", clock.sleep))
         stack.enter_context(patch("time.monotonic", clock.monotonic))
+        stack.enter_context(patch("time.perf_counter", clock.monotonic))
         yield folder
 
 

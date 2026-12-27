@@ -103,5 +103,26 @@ def clean_response(raw_response: str, state: dict | None = None) -> str:
     return re.sub(r"\n{3,}", "\n\n", result)
 
 
+_THINK_OPEN_OR_CLOSED = re.compile(r"<think\b[^>]*>.*?(?:</think\s*>|\Z)", re.DOTALL | re.IGNORECASE)
+_THINK_TAG_START = re.compile(r"<(?:t(?:h(?:i(?:n(?:k[^>]*)?)?)?)?)?\Z", re.IGNORECASE)
+_WRAPPER_START = re.compile(r"[<{\[`*\-\"A-Za-z]")
+
+
+def streamable_text(raw: str, finished: bool = False) -> str:
+    """串流收到 raw 時可以顯示的文字。只會隨 raw 變長，不會改動先前的內容。
+
+    思考區塊不顯示；結尾的空白與可能是 <think 開頭的片段先扣住。
+    """
+    text = _THINK_OPEN_OR_CLOSED.sub("", raw)
+    if not finished:
+        text = _THINK_TAG_START.sub("", text)
+    return text.strip()
+
+
+def may_be_wrapped(text: str) -> bool:
+    """開頭像 JSON、程式碼框或英文草稿標記，要等整段收完才能清理，不能邊收邊顯示。"""
+    return bool(_WRAPPER_START.match(text))
+
+
 def is_valid_response(response: str, min_length: int = 5) -> bool:
     return bool(response and len(response.strip()) >= min_length)

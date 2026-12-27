@@ -6,7 +6,7 @@
 
 ## A. 管線總覽
 
-階段：LangGraph 同步執行，單執行緒（唯一例外：`judge` 把 VA 打分數丟到背景執行緒並行，回傳前收回，見 B）；`judge`、`respond`、`writeback`（摘要）會呼叫外部 LLM，其餘節點是純函式。
+階段：LangGraph 同步執行，單執行緒（唯一例外：`judge` 把 VA 打分數丟到背景執行緒並行，回傳前收回，見 B）；`judge`、`respond` 會呼叫外部 LLM，其餘節點是純函式。
 圖共 7 個節點；`classifier.classify_input` 不是圖節點，由 `judge.judge_input` 內部呼叫。
 
 ```mermaid
@@ -18,9 +18,7 @@ flowchart TD
     Emotion --> Stance["defect.decide_defect_strategy<br/>節點 stance"]
     Tick --> Stance
     Stance --> Tone["tone.build_tone_strategy<br/>節點 tone"]
-    Tone --> Pause{"graph.build_graph 參數<br/>interrupt_before_respond"}
-    Pause -- "False（預設）" --> Respond["response.generate_response<br/>節點 respond"]
-    Pause -. "True：圖在 respond 前結束" .-> Handoff["⏭️ 回傳不含 response 的 state<br/>由 main.py 串流接手（見 cli-entrypoints I）"]
+    Tone --> Respond["response.generate_response<br/>節點 respond；文字產生時呼叫 build_graph 的 emit"]
     Respond --> Writeback["writeback.writeback<br/>節點 writeback"]
     Writeback --> Done["✅ 回傳完整 state"]
 ```
@@ -33,8 +31,8 @@ flowchart TD
 | emotion／emotion_tick | `emotion.update_emotion`／`emotion.tick_emotion` | emotion、last_category、consecutive_same_category、character_state、character_state_diff、state_transition_reason |
 | stance | `defect.decide_defect_strategy` | action_stance、consecutive_same_stance |
 | tone | `tone.build_tone_strategy` | tone_hints、response_length、response_goal、response_flow、flow_reason、resolved_emotion、acting_brief、expression_projection |
-| respond | `response.generate_response` | response、system_prompt、fallback_used、response_validation、max_tokens、ttfb_ms（恆為 None）、total_ms、provider_history_count、provider_history_preview、raw_llm_response |
-| writeback | `writeback.writeback` | stance_history、response_flow_history、trigger_counters、history_summary、burst_pending、conversation_history、memory_summary_buffer、turn_count、long_term_memory、pending_summary、last_task_status、performance_output（並透傳 system_prompt、provider_history_*） |
+| respond | `response.generate_response` | response、response_outcome、response_error、llm_calls、llm_backend、llm_model、temperature、streamed、system_prompt、fallback_used、response_validation、max_tokens、provider_history_count、provider_history_preview、raw_llm_response |
+| writeback | `writeback.writeback` | stance_history、response_flow_history、trigger_counters、history_summary、burst_pending、conversation_history、turn_count、last_task_status、performance_output（並透傳 system_prompt、provider_history_*） |
 
 備註：
 
@@ -219,12 +217,16 @@ flowchart TD
 
 ## F. respond：產生回覆與守門
 
-階段：外部 LLM 呼叫（最多 1 次正常 + 1 次修正重試），全部計入 `turn_deadline`。`response.generate_response` 與 `main.py` 串流路徑共用 `validators.finalize_response` 的守門政策。
+階段：外部 LLM 呼叫（最多 1 次正常 + 1 次修正重試），全部計入 `turn_deadline`。串流與非串流走同一個函式；呼叫端用 `graph.build_graph(config, emit)` 的 `emit` 接收要顯示的文字。
+
+### F.1 主流程
 
 ```mermaid
 flowchart TD
-    Start["response.generate_response"] --> Build["prompting.build_prompts<br/>system prompt 依序：Base Persona、Live Context、Goal、Stance、Flow、字數上限、最近台詞、狀態摘要、長期記憶、輸出要求"]
-    Build --> Hist{"state[memory_enabled] 且 conversation_history 非空"}
+    Start["response.generate_response"] --> Build["prompting.build_prompts<br/>system prompt 依序：Base Persona、Live Context、Goal、Stance、Flow、字數上限、最近台詞、狀態摘要、輸出要求"]
+    Build --> Can{"有 emit、streaming_enabled、provider.supports_streaming<br/>且不是 fake_praise"}
+    Can -- "是" --> Stream["⏭️ F.2 串流"]
+    Can -- "否" --> Hist{"state[memory_enabled] 且 conversation_history 非空"}
     Hist -- "是" --> CallH[["provider.generate_with_history"]]
     Hist -- "否" --> CallP[["provider.generate"]]
     CallH --> Got{"取得內容<br/>（providers.ProviderError＝沒有）"}
@@ -243,7 +245,29 @@ flowchart TD
     Valid3 -- "invalid" --> Safety["⚠️ safety.unproduced_artifact.1 或 safety.readable.1<br/>固定安全句"]
 ```
 
-依 `state["response_length"]` 決定生成參數（`response.generation_params`；`main.py` 串流路徑只選 max tokens，temperature 用 `AgentConfig.temperature`）：
+### F.2 串流
+
+```mermaid
+flowchart TD
+    Start[["provider.generate_stream"]] --> Chunk["output_parser.streamable_text<br/>去掉思考區塊、扣住結尾空白"]
+    Chunk --> Gate{"已開始送出，或同時符合：<br/>validate_response_invariants 有效、may_be_wrapped 為否"}
+    Gate -- "否" --> Hold["先扣住，繼續收"]
+    Gate -- "是" --> Emit["emit 新增的文字"]
+    Hold --> End{"收完或 ProviderError"}
+    Emit --> End
+    End -- "已送出、正常收完" --> Ok["✅ outcome=ok<br/>response＝實際送出的文字"]
+    End -- "已送出、中途失敗" --> Partial["⚠️ outcome=partial<br/>保留已送出的部分，不重試"]
+    End -- "未送出、正常收完" --> Clean["⏭️ 整段清理後回 F.1 守門"]
+    End -- "未送出、失敗" --> Again["⏭️ 回 F.1 非串流呼叫<br/>仍受 turn_deadline 限制"]
+```
+
+- **歷史等於實送文字**（契約 C10）：`emit` 收到的文字串起來就是 `response`。非串流在守門後、`writeback` 前一次送出整段；串流送出後不截斷、不修正、不換台詞。
+- `streamed` 只在文字真的分段送出時為 True；扣到最後才整段送出的不算。
+- 目前只有 `providers.GoogleAIStudioProvider` 的 `supports_streaming` 為 True；mock、vLLM 走 F.1。
+
+### F.3 參數與守門
+
+依 `state["response_length"]` 決定生成參數（`response.generation_params`，串流與非串流相同，實際值寫入 state 的 `temperature`、`max_tokens`）：
 
 | response_length | temperature | max_output_tokens | 最短可讀長度 |
 |---|---|---|---|
@@ -256,54 +280,26 @@ flowchart TD
 - **失敗不說話**（契約 C15）：空內容、逾時、斷線、HTTP 錯誤一律由 provider 拋 `providers.ProviderError`，不回傳錯誤字串。`response` 為空字串，`fallback_used` 為 False，`writeback` 不寫歷史、姿態、任務結果，也不清 `trigger_counters`（沒有送出就不算宣洩）。
 - 固定台詞只用在「有內容、但連續兩次未通過檢查」，不用來遮蓋呼叫失敗。
 - 重試只有一層：每次 provider 呼叫最多 `providers.MAX_ATTEMPTS`（3）次嘗試，等待與重試都不得超過 `turn_deadline`。`llm_calls` 依用途分開記邏輯呼叫數 `calls` 與實際請求數 `attempts`。
-- 圖路徑下 `ttfb_ms` 恆為 None；串流路徑由 `main.py` 量測。
+- `ttfb_ms`、`total_ms` 不由節點寫入，由 `main.py` 從使用者送出起算（見 cli-entrypoints I）。
 
-## G. writeback：狀態回寫與長期記憶
+## G. writeback：狀態回寫
 
-階段：同步；多數為純函式，但記憶摘要會在此節點**同步**呼叫外部 LLM（最多 3 次），會拉長該輪延遲。
-`pending_summary` 是舊版背景執行緒摘要的相容欄位，現行 `writeback.writeback` 不再產生它（恆為 `{}`），所以 Step 1 與 `pending_active` 在現況下是死分支。
-
-### G.1 writeback 主流程
+階段：同步純函式；不呼叫 LLM、不碰檔案。對話原文的存檔由 `main.py` 在圖外處理（見 cli-entrypoints I）。
 
 ```mermaid
 flowchart TD
-    Start["writeback.writeback"] --> Hist["追加 stance_history、response_flow_history、trigger_counters<br/>stance 為 emotion_burst 時清空 trigger_counters"]
-    Hist --> Pending{"pending_summary 已 done 且 result 非空（舊版相容）"}
-    Pending -- "是" --> Legacy["套用 result 為 long_term_memory<br/>切掉 batch_size 則 buffer、log_memory_summary"]
-    Pending -- "否" --> Append
-    Legacy --> Append{"memory_enabled 且 user_input、response 皆非空"}
-    Append -- "是" --> Add["conversation_history、memory_summary_buffer 各追加 user／assistant 兩則"]
+    Start["writeback.writeback"] --> Any{"response 非空"}
+    Any -- "否" --> Skip["⏭️ 只更新 turn_count、burst_pending<br/>歷史、姿態、任務狀態、trigger_counters 不變"]
+    Any -- "是" --> Hist["追加 stance_history、response_flow_history、trigger_counters<br/>stance 為 emotion_burst 時清空 trigger_counters"]
+    Hist --> Append{"memory_enabled"}
+    Append -- "是" --> Add["conversation_history 追加 user／assistant 兩則原文"]
     Append -- "否" --> Trim
-    Add --> Trim["conversation_history 只留最後 AgentConfig.max_history_turns × 2 則<br/>（10 輪＝20 則）"]
-    Trim --> Thr{"memory_enabled 且 len(memory_summary_buffer)<br/>≥ AgentConfig.memory_summary_threshold（20 則）"}
-    Thr -- "是" --> Sum["G.2 writeback._summarize_worker（同步）"]
-    Thr -- "否" --> Status
-    Sum --> Status["task_status.build_task_status<br/>組 last_task_status 與 history_summary 字串"]
+    Add --> Trim["只留最後 AgentConfig.max_history_turns × 2 則<br/>（10 輪＝20 則），更舊的丟掉"]
+    Trim --> Status["task_status.build_task_status<br/>組 last_task_status 與 history_summary 字串"]
     Status --> Perf["組 performance_output：live2d、tts<br/>（只寫入 state，現無外部輸出）"]
     Perf --> Out["✅ 回傳更新欄位；turn_count 加 1"]
 ```
 
-- `conversation_history` 是給 provider 的短期原文（上限 20 則）；`memory_summary_buffer` 累積到門檻才批次摘要；`long_term_memory` 是摘要結果，下一輪由 `prompting.build_prompts` 放進 system prompt。
-- `history_summary` 是純狀態字串（turn、stance、flow、emotion、trigger、task、最近話題），不含對話全文。
-- `task_status.build_task_status` 只在 category 為 creative_task／task_request 時重算，否則沿用上一輪的 `last_task_status`；下一輪 judge 用它判斷 fake_praise（見 B）。
-
-### G.2 記憶摘要
-
-```mermaid
-flowchart TD
-    Start["writeback.writeback<br/>取 buffer 前 threshold 則"] --> Prompt["writeback._build_summary_prompt<br/>七區塊結構化摘要＋現有摘要＋新對話"]
-    Prompt --> Call[["provider.summarize<br/>AgentConfig.memory_max_output_tokens（1000）"]]
-    Call --> Check{"memory_quality.clean_summary_output 後<br/>validate_summary 且 is_structured_memory"}
-    Check -- "通過" --> Llm["source=llm<br/>memory_quality.extract_ai_memory 去掉『7. 摘要原文』"]
-    Check -- "未通過且嘗試未滿 3 次，或呼叫例外" --> Call
-    Check -- "3 次皆未通過" --> Fb["source=structured_fallback<br/>memory_quality.build_structured_fallback<br/>只用本批訊息，不含既有長期記憶"]
-    Llm --> Clear["buffer 去掉已摘要的前 threshold 則<br/>（無論成敗都清，避免無限成長）"]
-    Fb --> Clear
-    Clear --> Final{"validate_summary(result)"}
-    Final -- "通過" --> Update["✅ long_term_memory＝result<br/>logger.log_memory_summary 寫 logs/memory.md"]
-    Final -- "未通過" --> Keep["⚠️ 保留舊 long_term_memory<br/>memory.md 仍記錄失敗輸出"]
-```
-
-- **現況行為**：`structured_fallback` 的結果實測會通過 `validate_summary`，因此 LLM 三次失敗時，低信心 fallback 會**直接取代**既有 `long_term_memory`（fallback 不含舊摘要）。畫面會印「使用 structured_fallback 更新長期記憶」警告；`logs/memory.md` 的 `source` 欄可查。
-- 摘要與回覆共用同一個 `config.AgentConfig.backend` 的 provider（`providers.get_provider`）；`MEMORY_MODEL` 只換模型名，不換供應商。
-- `providers.MockProvider.summarize` 回固定單行文字，不符合七區塊，所以 mock 下摘要必走 `structured_fallback`。
+- `conversation_history` 是唯一的對話記憶（契約 C17）：只有原文，不做摘要，沒有長期記憶。
+- `history_summary` 是純狀態字串（turn、stance、flow、emotion、trigger、task、最近話題），由程式組成，不是 LLM 摘要。
+- `task_status.build_task_status` 只在 category 為 creative_task／task_request 時重算，否則沿用上一輪的 `last_task_status`；下一輪 judge 用它判斷 fake_praise（見 B）。它含上一句請求的原文，所以 `memory_enabled` 為 False 時固定為空。

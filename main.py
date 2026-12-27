@@ -26,65 +26,104 @@ if _seed:
     except Exception:
         pass
 
+from agent import history_store
 from agent.config import AgentConfig
 from agent.graph import build_graph, new_state
-from agent.llm.providers import validate_backend
+from agent.llm.providers import get_provider, validate_backend
+from agent.nodes.response import generation_params
 from agent.scenario_runner import CONTINUOUS_SCENARIO
 from agent.logger import init_logs, log_error, log_prompt
 
 
-def _finalize_streamed_response(
-    state: dict,
-    raw_response: str,
-    config: AgentConfig,
-    provider: object,
-    system_prompt: str,
-    user_prompt: str,
-    conversation_history: list[dict[str, str]],
-    max_output_tokens: int,
-):
-    """Apply the same post-stream correctness policy as the graph response node."""
-    from agent.llm.output_parser import clean_response, smart_truncate
-    from agent.llm.validators import finalize_response
-    from agent.nodes.response import coerce_plain_response
+class _ReplyView:
+    """把實際送出的文字印到終端機，並量從使用者送出到第一段文字出現的時間。"""
 
-    def _prepare(value: str) -> str:
-        cleaned = clean_response(value)
-        if not cleaned:
-            return ""
-        return smart_truncate(coerce_plain_response(cleaned), max_output_tokens)
+    def start(self) -> None:
+        self._started = time.perf_counter()
+        self._first_text_ms: float | None = None
+        print("\n⏳ AI 思考中...  ", end="", flush=True)
 
-    def _retry(correction: str) -> str:
-        retry_prompt = f"{user_prompt}\n\nCorrective instruction: {correction}"
-        if conversation_history:
-            retry_raw = provider.generate_with_history(
-                system_prompt,
-                retry_prompt,
-                config.temperature,
-                conversation_history,
-                max_output_tokens,
-            )
-        else:
-            retry_raw = provider.generate(
-                system_prompt,
-                retry_prompt,
-                config.temperature,
-                max_output_tokens,
-            )
-        return _prepare(retry_raw or "")
+    def _elapsed_ms(self) -> float:
+        return (time.perf_counter() - self._started) * 1000
 
-    finalized = finalize_response(state, _prepare(raw_response), config, retry=_retry)
-    telemetry = {
-        "valid": finalized.validation.valid,
-        "reason": finalized.validation.reason,
-        "rejection_reason": finalized.rejection_reason,
-        "retry_count": finalized.retry_count,
-        "fallback_reason": finalized.fallback_reason,
-        "fallback_template_id": finalized.fallback_template_id,
-        "style_score": finalized.style.score,
-        "style_signals": list(finalized.style.signals),
-    }
-    return finalized.response, telemetry
+    def emit(self, text: str) -> None:
+        if self._first_text_ms is None:
+            self._first_text_ms = self._elapsed_ms()
+            print(f"\r{' ' * 20}\r🤖 AI: ", end="")
+        print(text, end="", flush=True)
+
+    def finish(self, state: dict) -> None:
+        state["ttfb_ms"] = self._first_text_ms
+        state["total_ms"] = self._elapsed_ms()
+        print()
+
+
+def _turn_notice(state: dict) -> str:
+    """這一輪不正常時的系統提示；正常時為空字串。提示不是台詞，不進歷史。"""
+    reason = " ".join(str(state.get("response_error", "")).split())[:120]
+    if state.get("response_outcome") == "failed":
+        return f"⚠️  沒有取得回覆，這一輪不記入歷史（{reason}）"
+    if state.get("response_outcome") == "partial":
+        return f"⚠️  回覆中斷，歷史只保留已顯示的部分（{reason}）"
+    if state.get("fallback_used"):
+        return "⚠️  [後備模式] 模型回覆兩次未通過檢查，使用固定台詞"
+    return ""
+
+
+def _settings_line(config: AgentConfig, can_stream: bool) -> str:
+    short, medium, long = (
+        generation_params({"response_length": length}, config)[0] for length in ("short", "medium", "long")
+    )
+    streaming = "使用中" if can_stream and config.streaming_enabled else "未使用"
+    memory = f"最近 {config.max_history_turns} 輪" if config.memory_enabled else "無"
+    return (
+        f"🔧 後端: {config.backend.strip() or 'mock'} | 溫度: 短 {short}／中 {medium}／長 {long} | "
+        f"串流: {streaming} | 記憶: {memory}"
+    )
+
+
+def _remembered_turns(state: dict) -> int:
+    return sum(entry["role"] == "user" for entry in state.get("conversation_history", []))
+
+
+def _log_turn(state: dict, turn: int, user_input: str, function: str) -> None:
+    stance = state.get("action_stance", "unknown")
+    try:
+        log_prompt(
+            scenario_id=turn,
+            user_input=user_input,
+            system_prompt=str(state.get("system_prompt", "")),
+            response=state.get("response", ""),
+            action_stance=stance,
+            tone=state.get("tone_hints", ""),
+            defect_mode=stance,
+            emotion=state.get("emotion", 0.0),
+            model=state.get("llm_model"),
+            temperature=state.get("temperature"),
+            ttfb_ms=state.get("ttfb_ms"),
+            total_ms=state.get("total_ms"),
+            max_tokens=state.get("max_tokens"),
+            trigger=state.get("trigger", ""),
+            judge_source=state.get("judge_source", ""),
+            judge_raw_response=state.get("judge_raw_response", ""),
+            classifier_category=state.get("classifier_category", ""),
+            judge_error=state.get("judge_error", ""),
+            provider_history_count=state.get("provider_history_count"),
+            provider_history_preview=state.get("provider_history_preview", ""),
+            response_flow=state.get("response_flow", ""),
+            response_goal=state.get("response_goal", ""),
+            flow_reason=state.get("flow_reason", ""),
+            raw_llm_response=state.get("raw_llm_response", ""),
+            va_valence=state.get("va_valence"),
+            va_arousal=state.get("va_arousal"),
+            backend=state.get("llm_backend", ""),
+            streamed=state.get("streamed", False),
+            outcome=state.get("response_outcome", ""),
+            error=state.get("response_error", ""),
+            llm_calls=state.get("llm_calls"),
+        )
+    except Exception as e:
+        log_error(module="main", function=function, error=e, context={"turn": turn, "reason": "log_prompt_failed"})
 
 
 def _fmt_emotion_bar(value: float) -> str:
@@ -122,7 +161,7 @@ def continuous_validation():
     print("\n" + "=" * 80)
     print("🎬 連續場景驗證 — 記憶加持 + 人格追蹤")
     print("=" * 80)
-    print(f"🔧 後端: {config.backend} | 溫度: {config.temperature} | 記憶: 啟用")
+    print(_settings_line(config, can_stream=False))
     print("📋 場景設計: 一段自然對話，涵蓋寒暄→請求→質疑→和解→試探→信任")
     print("=" * 80)
 
@@ -149,6 +188,7 @@ def continuous_validation():
         print(f"┌{'─' * 70}┐")
         print(f"│ 第 {idx}/{total} 輪", end="")
 
+        started = time.perf_counter()
         try:
             state = graph.invoke(state)
         except Exception as e:
@@ -158,22 +198,18 @@ def continuous_validation():
                 error=e,
                 context={"turn": idx, "prompt": prompt},
             )
-            curr_emotion = state.get("emotion", prev_emotion)
-            response = "（AI 暫時故障中...哼，才不是我的問題！）"
-            tone = "error"
-            trigger = ""
-            state["response"] = response
-            state["action_stance"] = "deadpan"
+            state.update(response="", response_outcome="failed", response_error=f"{type(e).__name__}: {e}")
+        # 這個模式整輪完成才顯示，第一段文字出現的時間就是整輪時間。
+        state["total_ms"] = (time.perf_counter() - started) * 1000
+        state["ttfb_ms"] = state["total_ms"] if state.get("response") else None
 
         curr_emotion = state.get("emotion", prev_emotion)
         emotion_delta = curr_emotion - prev_emotion
         stance = state.get("action_stance", "deadpan")
-        tone = state.get("tone_hints", "")
         response = state.get("response", "")
         trigger = state.get("trigger", "")
         ch = state.get("conversation_history", [])
-        memory_turns = len([e for e in ch if e["role"] == "user"])
-        fallback_used = state.get("fallback_used", False)
+        memory_turns = _remembered_turns(state)
 
         if emotion_delta > 0.05:
             indicator = "📈"
@@ -195,7 +231,7 @@ def continuous_validation():
         print("│")
         print(f"│ 🧑 你: {prompt}")
         print("│")
-        print("│ 🤖 AI: ", end="")
+        print("│ 🤖 AI: ", end="" if response else "\n")
         for i in range(0, len(response), 66):
             if i == 0:
                 print(f"{response[i:i+66]}")
@@ -207,39 +243,12 @@ def continuous_validation():
               f"│ 姿態:{stance} │")
         if trigger:
             print(f"│ ⚡ 觸發詞: {trigger}")
-        if fallback_used:
-            print("│ ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
+        if _turn_notice(state):
+            print(f"│ {_turn_notice(state)}")
         print(f"└{'─' * 70}┘")
         print()
 
-        try:
-            log_prompt(
-                scenario_id=idx, user_input=prompt,
-                system_prompt=str(state.get("system_prompt", "")),
-                response=response, action_stance=stance, tone=tone,
-                defect_mode=stance, emotion=curr_emotion,
-                model=config.google_model if config.backend == "google" else config.ai_model,
-                temperature=config.temperature,
-                ttfb_ms=state.get("ttfb_ms"),
-                total_ms=state.get("total_ms"),
-                max_tokens=state.get("max_tokens"),
-                trigger=trigger,
-                judge_source=state.get("judge_source", ""),
-                judge_raw_response=state.get("judge_raw_response", ""),
-                classifier_category=state.get("classifier_category", ""),
-                judge_error=state.get("judge_error", ""),
-                provider_history_count=state.get("provider_history_count"),
-                provider_history_preview=state.get("provider_history_preview", ""),
-                stance_reason=state.get("flow_reason", ""),
-                response_flow=state.get("response_flow", ""),
-                response_goal=state.get("response_goal", ""),
-                raw_llm_response=state.get("raw_llm_response", ""),
-                va_valence=state.get("va_valence"),
-                va_arousal=state.get("va_arousal"),
-            )
-        except Exception as e:
-            log_error(module="main", function="continuous_validation", error=e,
-                      context={"turn": idx, "reason": "log_prompt_failed"})
+        _log_turn(state, idx, prompt, "continuous_validation")
 
         emotion_history.append(curr_emotion)
         stance_history.append(stance)
@@ -262,39 +271,24 @@ def continuous_validation():
         bar_w = max(1, int(c / total * 20))
         print(f"  {_fmt_defect_emoji(s):<12} {'█' * bar_w} {c}次")
 
-    ch_final = state.get("conversation_history", [])
-    final_memory = len([e for e in ch_final if e["role"] == "user"])
-    print(f"\n📝 最終記憶: {final_memory} 輪對話已儲存")
-
-    # ── 兼容舊版背景摘要線程（新版批次摘要會同步寫入 memory.md） ──
-    pending = state.get("pending_summary", {})
-    thread = pending.get("thread")
-    if thread and thread.is_alive():
-        print("⏳ 等待記憶摘要線程完成...", end="", flush=True)
-        thread.join(timeout=10)
-        if thread.is_alive():
-            print(" ⚠️  逾時，摘要可能未完成")
-        else:
-            print(" ✅")
+    print(f"\n📝 最終記憶: {_remembered_turns(state)} 輪對話")
 
     print(f"{'='*80}")
 
 
 def interactive_chat():
     print("\n" + "=" * 70)
-    print("💬 互動式聊天模式（單輪對話 + 串流輸出）")
+    print("💬 互動式聊天模式（每句獨立，不記得前面的對話）")
     print("=" * 70)
     print("提示：輸入 'quit' 或 'exit' 離開")
     print("=" * 70 + "\n")
 
     config = AgentConfig()
-    print(f"🔧 使用後端: {config.backend} | 溫度: {config.temperature} | 串流: {'啟用' if config.streaming_enabled else '關閉'}")
+    config.memory_enabled = False
+    print(_settings_line(config, get_provider(config).supports_streaming))
 
-    if config.streaming_enabled and config.backend in ("google", "google_ai_studio", "gemini"):
-        graph = build_graph(config, interrupt_before_respond=True)
-    else:
-        graph = build_graph(config)
-
+    view = _ReplyView()
+    graph = build_graph(config, view.emit)
     state = new_state(config)
     chat_counter = 0
 
@@ -308,151 +302,71 @@ def interactive_chat():
 
             chat_counter += 1
             state["user_input"] = user_input
-
-            if config.streaming_enabled and config.backend in ("google", "google_ai_studio", "gemini"):
-                from agent.llm.providers import get_provider
-                from agent.llm.prompting import build_prompts, format_provider_history_preview
-                from agent.nodes.writeback import writeback
-
-                state = graph.invoke(state)
-
-                system_prompt, user_prompt = build_prompts(state)
-                provider = get_provider(config)
-                conv_hist = state.get("conversation_history", [])
-                provider_history = conv_hist if state.get("memory_enabled", False) else []
-                state["provider_history_count"] = len(provider_history)
-                state["provider_history_preview"] = format_provider_history_preview(provider_history)
-
-                response_length = state.get("response_length", "medium")
-                if response_length == "long":
-                    max_output_tokens = config.long_max_tokens
-                elif response_length == "long_long":
-                    max_output_tokens = config.long_long_max_tokens
-                elif response_length == "short":
-                    max_output_tokens = config.short_max_tokens
-                else:
-                    max_output_tokens = config.medium_max_tokens
-
-                print("\n⏳ AI 思考中...  ", end="", flush=True)
-                full_response = ""
-                t_start = time.perf_counter()
-                ttfb_ms = None
-                try:
-                    for chunk in provider.generate_stream(system_prompt, user_prompt, config.temperature, conv_hist, max_output_tokens):
-                        if full_response == "":
-                            ttfb_ms = (time.perf_counter() - t_start) * 1000
-                            print("\r🤖 AI: ", end="", flush=True)
-                        print(chunk, end="", flush=True)
-                        full_response += chunk
-                except Exception as e:
-                    full_response = provider.generate(system_prompt, user_prompt, config.temperature, max_output_tokens)
-                    if full_response:
-                        print(f"\r🤖 AI: {full_response}")
-                    else:
-                        print(f"\n❌ 串流失敗: {e}")
-
-                total_ms = (time.perf_counter() - t_start) * 1000
-                state["ttfb_ms"] = ttfb_ms
-                state["total_ms"] = total_ms
-                state["max_tokens"] = max_output_tokens
-
-                finalized_response, response_validation = _finalize_streamed_response(
-                    state,
-                    full_response,
-                    config,
-                    provider,
-                    system_prompt,
-                    user_prompt,
-                    provider_history,
-                    max_output_tokens,
-                )
-                if response_validation["retry_count"] or response_validation["fallback_reason"]:
-                    print(f"\n↪️ 修正後回覆: {finalized_response}", end="")
-                full_response = finalized_response
-                state["response_validation"] = response_validation
-                state["fallback_used"] = bool(response_validation["fallback_reason"])
-
-                print()
-                state["response"] = full_response
-                state["system_prompt"] = system_prompt
-
-                state.update(writeback(state, config))
-            else:
-                state = graph.invoke(state)
-                response = state.get("response", "")
-                print(f"\n🤖 AI: {response}")
-
-            try:
-                log_prompt(
-                    scenario_id=chat_counter, user_input=user_input,
-                    system_prompt=str(state.get("system_prompt", "")),
-                    response=state.get("response", ""),
-                    action_stance=state.get("action_stance", "unknown"),
-                    tone=state.get("tone_hints", ""),
-                    defect_mode=state.get("action_stance", "unknown"),
-                    emotion=state.get("emotion", 0.0),
-                    model=config.google_model if config.backend == "google" else config.ai_model,
-                    temperature=config.temperature,
-                    ttfb_ms=state.get("ttfb_ms"),
-                    total_ms=state.get("total_ms"),
-                    max_tokens=state.get("max_tokens"),
-                    trigger=state.get("trigger", ""),
-                    judge_source=state.get("judge_source", ""),
-                    judge_raw_response=state.get("judge_raw_response", ""),
-                    classifier_category=state.get("classifier_category", ""),
-                    judge_error=state.get("judge_error", ""),
-                    provider_history_count=state.get("provider_history_count"),
-                    provider_history_preview=state.get("provider_history_preview", ""),
-                    response_flow=state.get("response_flow", ""),
-                    response_goal=state.get("response_goal", ""),
-                    flow_reason=state.get("flow_reason", ""),
-                    raw_llm_response=state.get("raw_llm_response", ""),
-                    va_valence=state.get("va_valence"),
-                    va_arousal=state.get("va_arousal"),
-                )
-            except Exception as e:
-                log_error(module="main", function="interactive_chat", error=e,
-                           context={"chat": chat_counter, "reason": "log_prompt_failed"})
+            view.start()
+            state = graph.invoke(state)
+            view.finish(state)
+            _log_turn(state, chat_counter, user_input, "interactive_chat")
 
             print(
                 f"  🎭 {_fmt_emotion_bar(state.get('emotion', 0.0))} | "
                 f"🧭 {state.get('response_flow', '未設定')}"
             )
-            if state.get("fallback_used", False):
-                print("  ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
+            if _turn_notice(state):
+                print(f"  {_turn_notice(state)}")
 
         except KeyboardInterrupt:
             break
         except Exception as e:
-            try:
-                log_error(module="main", function="interactive_chat", error=e,
-                          context={"user_input": user_input if 'user_input' in locals() else "unknown"})
-            except Exception:
-                pass
+            log_error(module="main", function="interactive_chat", error=e, context={"turn": chat_counter})
             print(f"\n❌ 錯誤: {str(e)}")
+
+
+def _load_history(config: AgentConfig) -> tuple[list[dict[str, str]], bool]:
+    """回傳 (上次的對話, 本次能不能存檔)。讀不到既有存檔時不存，避免蓋掉它。"""
+    try:
+        messages = history_store.load(config.max_history_turns)
+    except ValueError as e:
+        print(f"⚠️  {e}；這次從空白對話開始。")
+        return [], True
+    except OSError as e:
+        log_error(module="main", function="_load_history", error=e)
+        print(f"⚠️  讀不到對話存檔（{e}）；這次的對話不會存檔。")
+        return [], False
+    if messages:
+        print(f"📝 已接回上次的對話（{len(messages) // 2} 輪），輸入 'reset' 可清除。")
+    return messages, True
+
+
+def _save_history(state: dict) -> None:
+    try:
+        history_store.save(state.get("conversation_history", []))
+    except OSError as e:
+        log_error(module="main", function="_save_history", error=e)
+        print(f"  ⚠️  對話存檔失敗（{e}），重新啟動後可能接不上這一輪。")
 
 
 def continuous_chat_mode():
     print("\n" + "=" * 70)
-    print("💬 連續對話模式（記憶追蹤 + 情緒連續 + 串流輸出）")
+    print("💬 連續對話模式（記憶追蹤 + 情緒連續）")
     print("=" * 70)
-    print("說明：AI 會記住之前的對話內容，情緒和人格狀態持續累積")
+    print("說明：AI 記得最近的對話原文，重新啟動後會接著聊；存檔在 data/chat_history.json")
     print("提示：輸入 'quit' / 'exit' 離開 | 'reset' 重置記憶 | 'hist' 顯示歷史")
     print("=" * 70 + "\n")
 
     config = AgentConfig()
     config.memory_enabled = True
+    print(_settings_line(config, get_provider(config).supports_streaming))
 
-    if config.streaming_enabled and config.backend in ("google", "google_ai_studio", "gemini"):
-        graph = build_graph(config, interrupt_before_respond=True)
-        print(f"🔧 後端: {config.backend} | 溫度: {config.temperature} | 串流: 啟用 | 記憶: 啟用")
-    else:
-        graph = build_graph(config)
-        print(f"🔧 後端: {config.backend} | 溫度: {config.temperature} | 記憶: 啟用")
+    def _fresh_state(messages: list[dict[str, str]]):
+        fresh = new_state(config)
+        fresh["mode"] = "continuous"
+        fresh["conversation_history"] = messages
+        return fresh
 
-    state = new_state(config)
-    state["memory_enabled"] = True
-    state["mode"] = "continuous"
+    messages, can_save = _load_history(config)
+    view = _ReplyView()
+    graph = build_graph(config, view.emit)
+    state = _fresh_state(messages)
     turn_number = 0
 
     while True:
@@ -465,11 +379,10 @@ def continuous_chat_mode():
                 break
 
             if user_input.lower() == 'reset':
-                state = new_state(config)
-                state["memory_enabled"] = True
-                state["mode"] = "continuous"
-                state["reasoning_model"] = config.reasoning_model
+                state = _fresh_state([])
                 turn_number = 0
+                history_store.clear()
+                can_save = True
                 print("🔄 記憶已重置！人格回到初始狀態。")
                 continue
 
@@ -478,7 +391,7 @@ def continuous_chat_mode():
                 if not ch:
                     print("📝 尚無對話歷史。")
                 else:
-                    print(f"📝 對話歷史（共 {len([e for e in ch if e['role']=='user'])} 輪）：")
+                    print(f"📝 對話歷史（共 {_remembered_turns(state)} 輪）：")
                     for i, entry in enumerate(ch):
                         role = "🧑 你" if entry["role"] == "user" else "🤖 AI"
                         content = entry["content"][:70].replace("\n", " ")
@@ -488,146 +401,31 @@ def continuous_chat_mode():
             turn_number += 1
             state["user_input"] = user_input
             state["turn_count"] = turn_number
+            view.start()
+            state = graph.invoke(state)
+            view.finish(state)
+            if can_save and state.get("response"):
+                _save_history(state)
+            _log_turn(state, turn_number, user_input, "continuous_chat_mode")
 
-            if config.streaming_enabled and config.backend in ("google", "google_ai_studio", "gemini"):
-                from agent.llm.providers import get_provider
-                from agent.llm.prompting import build_prompts, format_provider_history_preview
-                from agent.nodes.writeback import writeback
-
-                state = graph.invoke(state)
-
-                system_prompt, user_prompt = build_prompts(state)
-                provider = get_provider(config)
-                conv_hist = state.get("conversation_history", [])
-                provider_history = conv_hist if state.get("memory_enabled", False) else []
-                state["provider_history_count"] = len(provider_history)
-                state["provider_history_preview"] = format_provider_history_preview(provider_history)
-
-                response_length = state.get("response_length", "medium")
-                if response_length == "long":
-                    max_output_tokens = config.long_max_tokens
-                elif response_length == "long_long":
-                    max_output_tokens = config.long_long_max_tokens
-                elif response_length == "short":
-                    max_output_tokens = config.short_max_tokens
-                else:
-                    max_output_tokens = config.medium_max_tokens
-
-                print("\n⏳ AI 思考中...  ", end="", flush=True)
-                full_response = ""
-                t_start = time.perf_counter()
-                ttfb_ms = None
-                try:
-                    for chunk in provider.generate_stream(system_prompt, user_prompt, config.temperature, conv_hist, max_output_tokens):
-                        if full_response == "":
-                            ttfb_ms = (time.perf_counter() - t_start) * 1000
-                            print("\r🤖 AI: ", end="", flush=True)
-                        print(chunk, end="", flush=True)
-                        full_response += chunk
-                except Exception:
-                    full_response = provider.generate_with_history(
-                        system_prompt, user_prompt, config.temperature, conv_hist, max_output_tokens
-                    )
-                    if not full_response:
-                        full_response = provider.generate(system_prompt, user_prompt, config.temperature, max_output_tokens)
-                    if full_response:
-                        print(f"\r🤖 AI: {full_response}")
-
-                total_ms = (time.perf_counter() - t_start) * 1000
-                state["ttfb_ms"] = ttfb_ms
-                state["total_ms"] = total_ms
-                state["max_tokens"] = max_output_tokens
-
-                finalized_response, response_validation = _finalize_streamed_response(
-                    state,
-                    full_response,
-                    config,
-                    provider,
-                    system_prompt,
-                    user_prompt,
-                    provider_history,
-                    max_output_tokens,
-                )
-                if response_validation["retry_count"] or response_validation["fallback_reason"]:
-                    print(f"\n↪️ 修正後回覆: {finalized_response}", end="")
-                full_response = finalized_response
-                state["response_validation"] = response_validation
-                state["fallback_used"] = bool(response_validation["fallback_reason"])
-
-                print()
-                state["response"] = full_response
-                state["system_prompt"] = system_prompt
-
-                state.update(writeback(state, config))
-            else:
-                state = graph.invoke(state)
-                response = state.get("response", "")
-                print(f"\n🤖 AI: {response}")
-
-            curr_emotion = state.get("emotion", 0.0)
-            stance = state.get("action_stance", "unknown")
             trigger = state.get("trigger", "")
-            ch_len = len(state.get("conversation_history", []))
-
-            try:
-                log_prompt(
-                    scenario_id=turn_number,
-                    user_input=user_input,
-                    system_prompt=str(state.get("system_prompt", "")),
-                    response=state.get("response", ""),
-                    action_stance=stance,
-                    tone=state.get("tone_hints", ""),
-                    defect_mode=stance,
-                    emotion=curr_emotion,
-                    model=config.google_model if config.backend == "google" else config.ai_model,
-                    temperature=config.temperature,
-                    ttfb_ms=state.get("ttfb_ms"),
-                    total_ms=state.get("total_ms"),
-                    max_tokens=state.get("max_tokens"),
-                    trigger=state.get("trigger", ""),
-                    judge_source=state.get("judge_source", ""),
-                    judge_raw_response=state.get("judge_raw_response", ""),
-                    classifier_category=state.get("classifier_category", ""),
-                    judge_error=state.get("judge_error", ""),
-                    provider_history_count=state.get("provider_history_count"),
-                    provider_history_preview=state.get("provider_history_preview", ""),
-                    response_flow=state.get("response_flow", ""),
-                    response_goal=state.get("response_goal", ""),
-                    flow_reason=state.get("flow_reason", ""),
-                    raw_llm_response=state.get("raw_llm_response", ""),
-                    va_valence=state.get("va_valence"),
-                    va_arousal=state.get("va_arousal"),
-                )
-            except Exception as e:
-                log_error(module="main", function="continuous_chat_mode", error=e,
-                           context={"turn": turn_number, "reason": "log_prompt_failed"})
-
-            print(f"  🎭 {_fmt_emotion_bar(curr_emotion)} | "
-                  f"{_fmt_defect_emoji(stance)} | "
+            print(f"  🎭 {_fmt_emotion_bar(state.get('emotion', 0.0))} | "
+                  f"{_fmt_defect_emoji(state.get('action_stance', 'unknown'))} | "
                   f"🧭 {state.get('response_flow', '未設定')} | "
-                  f"📝 記憶: {turn_number} 輪 | "
+                  f"📝 記憶: {_remembered_turns(state)} 輪 | "
                   f"{'⚡' + trigger if trigger else ''}")
-            if state.get("fallback_used", False):
-                print("  ⚠️  [後備模式] LLM 呼叫失敗，使用預設回應")
+            if _turn_notice(state):
+                print(f"  {_turn_notice(state)}")
 
         except KeyboardInterrupt:
             break
         except Exception as e:
-            try:
-                log_error(
-                    module="main",
-                    function="continuous_chat_mode",
-                    error=e,
-                    context={"user_input": user_input if 'user_input' in locals() else "unknown", "turn": turn_number}
-                )
-            except Exception:
-                pass
+            log_error(module="main", function="continuous_chat_mode", error=e, context={"turn": turn_number})
             print(f"\n❌ 錯誤: {str(e)}")
 
     print(f"\n📊 對話結束。共 {turn_number} 輪。")
-    final_emotion = state.get("emotion", 0.0)
-    print(f"🎭 最終人格狀態: {_fmt_emotion_bar(final_emotion)}")
-    print(f"📝 累積記憶輪數: {turn_number}")
+    print(f"🎭 最終人格狀態: {_fmt_emotion_bar(state.get('emotion', 0.0))}")
+    print(f"📝 目前記得最近 {_remembered_turns(state)} 輪")
 
 
 def main():
@@ -648,8 +446,8 @@ def main():
     print("🎭 缺陷人格 AI v3 — 連續對話 + 記憶追蹤")
     print("=" * 70)
     print("1. 連續場景驗證 (設計好的連續對話，測試記憶+情緒弧線) ← 推薦")
-    print("2. 互動式聊天 (單輪對話 + 串流輸出，無記憶)")
-    print("3. 連續對話模式 (自由聊天 + 記憶追蹤 + 串流輸出)")
+    print("2. 互動式聊天 (單輪對話，無記憶)")
+    print("3. 連續對話模式 (自由聊天 + 記憶追蹤，重啟後續接)")
     print("4. 離開")
     print("=" * 70)
 

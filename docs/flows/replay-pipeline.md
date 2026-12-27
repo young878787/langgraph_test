@@ -28,6 +28,6 @@ flowchart TD
 與圖路徑的差異：
 
 - 圖由本腳本手動串接，沒有 `graph.build_graph`；`EmotionGate` 的判斷與 turn-pipeline A 相同。
-- `replay_pipeline._minimal_writeback` 只更新 `turn_count`、`conversation_history`（保留最後 40 則）、`stance_history`、`response_flow_history`、`last_task_status`；**不做**長期記憶摘要、`trigger_counters`、`history_summary`、`performance_output`。
-- 因此重播的 `last_task_status`（供 fake_praise 判斷）有更新，但 `history_summary`、長期記憶不會出現在 prompt，與真實管線的後期輪次不完全等價。
+- `replay_pipeline._minimal_writeback` 只更新 `turn_count`、`conversation_history`（保留最後 40 則）、`stance_history`、`response_flow_history`、`last_task_status`；**不做** `trigger_counters`、`history_summary`、`performance_output`。
+- 因此重播的 `last_task_status`（供 fake_praise 判斷）有更新，但 `history_summary` 不會出現在 prompt，與真實管線的後期輪次不完全等價。
 - 以 `--seed` 呼叫 `random.seed`，使 `defect._weighted_pick`、`tone_flow._weighted_pick` 可重現。
