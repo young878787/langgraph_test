@@ -23,7 +23,7 @@
 
 以下交接指令只在 P4 通過、開始六欄工作後使用。
 
-- 訓練端：`把 models/rushia/experiments/lineM1-s0 匯出成 ONNX fp32 與 INT8，放到 models/rushia/onnx/，附 tokenizer 與 manifest.json（來源、檔案雜湊、只看本句的輸入格式、六欄順序、20 句對照樣本與 INT8 輸出）。用驗證集比較，六欄的相關各自下降要小於 0.01。不重訓、不看測試集、不動 VA 模型檔。`
+- 訓練端：`把 models/rushia/experiments/lineM1-s0 匯出成 ONNX fp32 與 INT8，放到 models/rushia/onnx/，附 tokenizer 與 manifest.json（來源、檔案雜湊、只看本句的輸入格式、六欄順序、20 句對照樣本與 INT8 輸出），鍵名依 langgraph_test 交接頁第 3.1 節。用驗證集比較，六欄的相關各自下降要小於 0.01。不重訓、不看測試集、不動 VA 模型檔。`
 - 情緒引擎：`讀 docs/plans/active/2026-12-24-rushia-six-field-emotion.md，做第一階段步驟 1（修復計畫已結案），不需要等模型。`
 
 兩邊都不得修改對方的 repo。需要對方改動時，停下告訴使用者。
@@ -37,6 +37,22 @@
 5. 用該計畫附錄的長劇本產生觸發總表，給使用者看（H1）。
 
 任何一步不符就退回訓練端，不在本專案修改模型。
+
+### 3.1 `manifest.json` 的鍵
+
+`perception.rushia_appraisal` 載入時核對前四列，不符就不使用模型，該輪只做時間消退。
+
+| 鍵 | 內容 |
+|---|---|
+| `source` | `"lineM1-s0"` |
+| `fields` | 六欄名稱，順序同契約 4.1 |
+| `model_file`、`tokenizer_file` | 同資料夾內的檔名：INT8 ONNX 與 `tokenizer.json` |
+| `sha256` | `{檔名: 完整小寫 sha256}`，至少含上面兩個檔 |
+| `input` | 說明用：第一段固定空字串、第二段為本句、最長 256 token |
+| `samples` | 20 筆 `{"text": 本句, "output": [六個 INT8 原始輸出]}` |
+| `metrics` | 說明用：FP32 與 INT8 在驗證集 280 句的六欄相關（V3） |
+
+模型輸入名稱為 `input_ids`、`token_type_ids`、`attention_mask`；只有一個輸出，形狀 `(1, 6)`，未裁切。
 
 ## 4. 會影響兩邊的變更
 

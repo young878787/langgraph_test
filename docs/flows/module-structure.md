@@ -57,8 +57,8 @@ flowchart TD
     TaskStatus --> OutputParser
 ```
 
-- 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`history_store`、`nodes.tone_performance`、`affect.params`、`perception.*`。
-- `affect` 子套件：`expression` → `engine` → `params`，`engine` 另依賴 `utils.clamp`。尚未接上對話，只有 `scripts/affect/` 使用（[六欄計畫](../plans/active/2026-12-24-rushia-six-field-emotion.md)第一階段）。
+- 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`history_store`、`nodes.tone_performance`、`affect.params`、`perception.*`（`perception.rushia_appraisal` 除外，它依賴 `affect.params` 的欄位與範圍）。
+- `affect` 子套件：`expression` → `engine` → `params`，`engine` 另依賴 `utils.clamp`。它與 `perception.rushia_appraisal` 尚未接上對話，只有 `scripts/affect/` 使用（[六欄計畫](../plans/active/2026-12-24-rushia-six-field-emotion.md)第一階段）。
 - `perception` 子套件只在內部互相 import（`voice_session` → `asr` → `smart_turn`，`asr` 在函式內延遲 import `smart_turn`，`voice_session` 在函式內延遲 import `speech_emotion`），`__init__.py` 為空、不 re-export；除了 `nodes.judge` 的延遲 import，沒有其他模組 import `perception`。語音模組目前沒有呼叫端（沒有前端、`main.py` 沒有語音模式）。
 - `state` 只依賴 `config`；`logger` 只依賴 `state`。
 - `llm.providers` 在 import 時就會載入 `google.genai`；只要 import `agent.nodes` 就會載入，與選用哪個 backend 無關。
@@ -103,6 +103,7 @@ flowchart TD
 | `perception.smart_turn` | numpy 版 Whisper log-mel、Smart Turn v3 ONNX → `END_OF_TURN` 機率（輸出是 logit，自己套 sigmoid） | 讀 `AI_models/`、CPU 推論 |
 | `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`poll_events`／`stop_capture`，事件格式沿用 cmu_chat）；每個 final 交給 `speech-emotion` 背景執行緒，結果以之後的 `speech_emotion` 事件送出，上限見 M.6（決策見 [0003](../decisions/0003-speech-emotion.md)） | 同 `asr`、背景執行緒 |
 | `perception.speech_emotion` | `OnnxScorer`、`score_audio`：一句的最後 ≤8 s 音訊 → 9 類機率、top、model_sha（emotion2vec_plus_base 自行匯出的 fp32 ONNX） | 讀 `AI_models/`、CPU 推論 |
+| `perception.rushia_appraisal` | `Appraiser`：單句 → 六個變化量（-2～+3），專用執行緒、`TIMEOUT_SECONDS`（0.1 秒）、同時最多 1 筆；缺檔、不符 manifest、例外、逾時都回空變化，遲到結果丟棄 | 讀 `AI_models/`、CPU 推論、背景執行緒 |
 | `perception.va_emotion` | `OnnxScorer`、`score_text`：單句 → (V, A, model_sha)，clip 到 1～9（移植自 cmu_chat `emotion.py` 的 scorer） | 讀 `AI_models/`、CPU 推論 |
 
 ### M.2 已無呼叫者或未接線的項目
@@ -144,7 +145,7 @@ flowchart TD
 | `data/chat_history.json`（不進版控） | `history_store.save` | 選單 3 最近 10 輪對話原文，未加密；`reset` 會刪除 |
 | 遠端 vLLM（OpenAI 相容 `/v1/chat/completions`） | `providers.VllmProvider` | `urllib` 直連，單次請求逾時為 30 秒與本輪剩餘時間取小、最多嘗試 3 次（429／5xx 指數退避） |
 | Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 逾時與次數同上，伺服器端期限（`X-Server-Timeout`）最少 10 秒；`generate_stream` 不自行重試。SDK 的逾時只限單次讀取，非串流回應若慢慢吐資料可能超過總時限 |
-| `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`cmu_emo_bert/onnx/`（VA）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
+| `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`cmu_emo_bert/onnx/`（VA）、`rushia_emotion/`（六欄，尚未交付，見[交接頁](../plans/active/2026-12-25-rushia-emotion-model.md)）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
 
 ### M.5 手動測試腳本（`scripts/`）
 
@@ -162,7 +163,9 @@ CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM
 | `scripts/test_voice_perception.py` | unittest | `perception.asr` 判停（替身模型）、`voice_session` 切塊與接口、`speech_emotion` 事件（替身 scorer）、judge 的 VA 欄位；本機有 VA／語音情緒模型時另跑真模型 |
 | `scripts/voice/test_background_limits.py` | unittest | 60 秒上限後重啟、off 尾句、斷線、滿載、過期、多個 session、慢 VA（替身與 Event） |
 | `scripts/affect/test_engine.py` | unittest | 情緒引擎：消退、壓低、破防、180 秒恢復上限（契約 A5）、新增情緒只改參數表 |
+| `scripts/affect/test_appraisal.py` | unittest | 六欄推論的降級、逾時與 manifest 核對；模型交付後另驗 20 句對照與延遲 |
 | `scripts/affect/test_prompt.py` | unittest | 直接指定六欄，比對觸發的情緒卡、語氣、temperature、句數 |
+| `scripts/affect/trace_script.py` | 觸發總表 | 長劇本（`long_script.py`）逐句列出變化、狀態與觸發；`--given` 用計畫 A.2 的指定變化量 |
 | `scripts/replay_pipeline.py` | 決策重播 | 見 [replay-pipeline.md](replay-pipeline.md) |
 
 ### M.6 觀察用評分的等待與佇列上限
