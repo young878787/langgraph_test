@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Callable
+
 from langgraph.graph import END, StateGraph
 
 from agent.config import AgentConfig
@@ -20,7 +22,8 @@ def _should_skip_emotion(state: AgentState) -> str:
     return "emotion" if should_apply_emotion_event(state) else "tone"
 
 
-def build_graph(config: AgentConfig | None = None, interrupt_before_respond: bool = False):
+def build_graph(config: AgentConfig | None = None, emit: Callable[[str], None] | None = None):
+    """emit：每段要給使用者看的文字產生時呼叫，在寫入歷史之前；None 表示不需要即時顯示。"""
     config = config or AgentConfig()
     graph = StateGraph(AgentState)
 
@@ -29,7 +32,7 @@ def build_graph(config: AgentConfig | None = None, interrupt_before_respond: boo
     graph.add_node("emotion_tick", lambda state: tick_emotion(state, config))
     graph.add_node("stance", lambda state: decide_defect_strategy(state, config))
     graph.add_node("tone", lambda state: build_tone_strategy(state, config))
-    graph.add_node("respond", lambda state: generate_response(state, config))
+    graph.add_node("respond", lambda state: generate_response(state, config, emit))
     graph.add_node("writeback", lambda state: writeback(state, config))
 
     graph.set_entry_point("judge")
@@ -49,11 +52,7 @@ def build_graph(config: AgentConfig | None = None, interrupt_before_respond: boo
     graph.add_edge("respond", "writeback")
     graph.add_edge("writeback", END)
 
-    compile_kwargs = {}
-    if interrupt_before_respond:
-        compile_kwargs["interrupt_before"] = ["respond"]
-
-    return graph.compile(**compile_kwargs)
+    return graph.compile()
 
 
 def new_state(config: AgentConfig | None = None) -> AgentState:

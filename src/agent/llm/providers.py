@@ -1,22 +1,76 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.request
 import urllib.error
 import time
-from typing import Generator, List
+from typing import Callable, Generator, List
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 import re
 
 from agent.config import AgentConfig
 from agent.logger import log_error
 from agent.llm.output_parser import clean_response
 
+MAX_ATTEMPTS = 3
+REQUEST_TIMEOUT_SECONDS = 30.0
+RETRYABLE_HTTP_CODES = (429, 500, 502, 503, 504)
+GOOGLE_BACKENDS = ("google", "google_ai_studio", "gemini")
+KNOWN_BACKENDS = ("mock", "vllm", *GOOGLE_BACKENDS)
+# Gemini API 不接受小於 10 秒的伺服器端期限；用戶端逾時仍照剩餘時間。
+GOOGLE_MIN_SERVER_TIMEOUT_SECONDS = 10
+
+
+class ProviderError(RuntimeError):
+    """這次呼叫沒有取得可送出的內容。訊息只供紀錄與系統提示，不得當成台詞（契約 C15）。"""
+
 
 class LLMProvider:
+    supports_streaming = False
+    # time.monotonic() 時刻；重試與等待都計入，None 表示只受單次請求逾時限制。
+    deadline: float | None = None
+    # 實際送出的請求次數，含重試。
+    attempts: int = 0
+
+    def _time_left(self) -> float:
+        if self.deadline is None:
+            return REQUEST_TIMEOUT_SECONDS
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise ProviderError("已超過總時限")
+        return min(left, REQUEST_TIMEOUT_SECONDS)
+
+    def _retry_wait(self, error: Exception, attempt: int) -> float | None:
+        """重試前要等的秒數；None 表示重試也沒有用。"""
+        return 1.0
+
+    def _with_retries(self, send: Callable[[float], str]) -> str:
+        """send(timeout) 回傳可送出的文字。空內容與可重試的錯誤最多試 MAX_ATTEMPTS 次，用完或超時拋 ProviderError。"""
+        error: Exception = ProviderError("沒有送出請求")
+        for attempt in range(MAX_ATTEMPTS):
+            timeout = self._time_left()
+            self.attempts += 1
+            try:
+                text = send(timeout)
+                if text:
+                    return text
+                error = ProviderError("模型回傳空內容")
+            except Exception as exc:
+                error = exc
+            wait = self._retry_wait(error, attempt)
+            if wait is None or attempt == MAX_ATTEMPTS - 1:
+                break
+            if self.deadline is not None and time.monotonic() + wait >= self.deadline:
+                break
+            time.sleep(wait)
+        if isinstance(error, ProviderError):
+            raise error
+        raise ProviderError(f"{type(error).__name__}: {error}") from error
+
     def generate(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
         raise NotImplementedError
 
@@ -82,16 +136,6 @@ class MockProvider(LLMProvider):
     def generate_with_history(self, system_prompt, user_prompt, temperature, conversation_history=None, max_output_tokens: int | None = None):
         return self.generate(system_prompt, user_prompt, temperature, max_output_tokens)
 
-    def summarize(self, prompt: str, max_tokens: int = 300) -> str | None:
-        """使用記憶模型摘要對話（Mock 回傳固定摘要）。"""
-        import time
-        time.sleep(0.3)  # 模擬延遲
-        # 提取 prompt 中的關鍵資訊做簡單摘要
-        lines = prompt.split("\n")
-        user_msgs = [line for line in lines if line.startswith("使用者:")]
-        topic = user_msgs[-1][:50] if user_msgs else "一般對話"
-        return f"（記憶摘要）使用者進行了關於「{topic}」的對話。"
-
 
 class VllmProvider(LLMProvider):
     """遠端 vLLM（OpenAI 相容 /v1/chat/completions）。"""
@@ -101,51 +145,56 @@ class VllmProvider(LLMProvider):
         self.api_key = api_key
         self.model = model
 
-    def _make_request(self, messages: List[dict], temperature: float, max_tokens: int | None = None, response_format: dict | None = None) -> str:
-        max_retries = 3
-        for attempt in range(max_retries):
+    def _retry_wait(self, error: Exception, attempt: int) -> float | None:
+        if isinstance(error, urllib.error.HTTPError):
+            return float(2 ** attempt) if error.code in RETRYABLE_HTTP_CODES else None
+        return 1.0
+
+    def _read_body(self, response, timeout: float) -> bytes:
+        """urlopen 的 timeout 只限制單次讀取；分段讀，讓慢慢吐資料的連線也受總時限約束。"""
+        give_up_at = time.monotonic() + timeout
+        body = b""
+        while chunk := response.read1(65536):
+            body += chunk
+            if time.monotonic() >= give_up_at:
+                raise TimeoutError("讀取回應逾時")
+        return body
+
+    def _make_request(
+        self,
+        messages: List[dict],
+        temperature: float,
+        max_tokens: int | None = None,
+        response_format: dict | None = None,
+        clean: Callable[[str], str] = clean_response,
+    ) -> str:
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "reasoning_effort": "none",
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if response_format is not None:
+            payload["response_format"] = response_format
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "LangGraph-Agent/1.0",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        request = urllib.request.Request(
+            self.endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+
+        def send(timeout: float) -> str:
             try:
-                payload = {
-                    "model": self.model,
-                    "messages": messages,
-                    "temperature": temperature,
-                    "reasoning_effort": "none",
-                }
-                if max_tokens is not None:
-                    payload["max_tokens"] = max_tokens
-                if response_format is not None:
-                    payload["response_format"] = response_format
-                data = json.dumps(payload).encode("utf-8")
-
-                headers = {
-                    "Content-Type": "application/json",
-                    "User-Agent": "LangGraph-Agent/1.0",
-                }
-                if self.api_key:
-                    headers["Authorization"] = f"Bearer {self.api_key}"
-                request = urllib.request.Request(
-                    self.endpoint,
-                    data=data,
-                    headers=headers,
-                    method="POST",
-                )
-
-                with urllib.request.urlopen(request, timeout=30) as response:
-                    body = response.read()
-                    if not body:
-                        raise ValueError("Empty response body")
-                    decoded = json.loads(body.decode("utf-8"))
-                    if "choices" not in decoded or not decoded["choices"]:
-                        raise ValueError(f"Invalid response format: {decoded}")
-                    content = decoded["choices"][0]["message"].get("content") or ""
-                    result = content.strip()
-                    if not result:
-                        if attempt < max_retries - 1:
-                            time.sleep(1)
-                            continue
-                        return "（模型未返回内容）"
-                    return result
-
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    decoded = json.loads(self._read_body(response, timeout).decode("utf-8"))
             except urllib.error.HTTPError as e:
                 body = ""
                 try:
@@ -154,38 +203,29 @@ class VllmProvider(LLMProvider):
                     pass
                 log_error("providers", "_make_request",
                           RuntimeError(f"HTTP {e.code}: {body[:300]}"),
-                          {"model": self.model, "attempt": attempt + 1})
-                if attempt < max_retries - 1 and e.code in [429, 500, 502, 503, 504]:
-                    time.sleep(2 ** attempt)
-                    continue
-                raise RuntimeError(f"vLLM API HTTP Error {e.code}: {body[:200]}") from e
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as e:
-                if attempt < max_retries - 1:
-                    time.sleep(1)
-                    continue
-                raise RuntimeError(f"vLLM API request failed: {str(e)}") from e
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    time.sleep(1)
-                    continue
-                raise e
-        return "（所有重試都失敗）"
+                          {"model": self.model, "attempt": self.attempts})
+                raise
+            if "choices" not in decoded or not decoded["choices"]:
+                raise ValueError(f"Invalid response format: {decoded}")
+            return clean(decoded["choices"][0]["message"].get("content") or "")
+
+        return self._with_retries(send)
 
     def generate(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
-        raw = self._make_request(messages, temperature, max_output_tokens)
-        return clean_response(raw)
+        return self._make_request(messages, temperature, max_output_tokens)
 
     def generate_json(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
-        raw = self._make_request(messages, temperature, max_output_tokens, response_format={"type": "json_object"})
-        return raw
+        return self._make_request(
+            messages, temperature, max_output_tokens, response_format={"type": "json_object"}, clean=str.strip
+        )
 
     def generate_stream(self, system_prompt: str, user_prompt: str, temperature: float, conversation_history: List[dict] = None, max_output_tokens: int | None = None) -> Generator[str, None, None]:
         if conversation_history:
@@ -203,207 +243,101 @@ class VllmProvider(LLMProvider):
                 role = "user" if entry["role"] == "user" else "assistant"
                 messages.append({"role": role, "content": entry["content"]})
         messages.append({"role": "user", "content": user_prompt})
-        raw = self._make_request(messages, temperature, max_output_tokens)
-        return clean_response(raw)
-
-    def summarize(self, prompt: str, max_tokens: int = 1000) -> str | None:
-        """使用記憶模型摘要對話。若 MEMORY_MODEL 未設定則 fallback 到主模型。"""
-        model = os.getenv("MEMORY_MODEL", "") or self.model
-        messages = [{"role": "user", "content": prompt}]
-        try:
-            # 暫時切換模型以重用 _make_request（含 3 次重試 + rate limit 處理）
-            original_model = self.model
-            self.model = model
-            try:
-                raw = self._make_request(messages, 0.6, max_tokens)
-            finally:
-                self.model = original_model
-            return raw.strip() if raw else None
-        except Exception as exc:
-            log_error(
-                "providers", "VllmProvider.summarize", exc,
-                {"model": model, "prompt_len": len(prompt)},
-            )
-            print(f"⚠️ [記憶摘要] vLLM summarize 失敗: {type(exc).__name__}: {exc}")
-        return None
-
+        return self._make_request(messages, temperature, max_output_tokens)
 
 
 class GoogleAIStudioProvider(LLMProvider):
+    supports_streaming = True
+
     def __init__(self, api_key: str, model: str) -> None:
         if not api_key:
             raise RuntimeError("GOOGLE_API_KEY is required for Google AI Studio.")
         self.client = genai.Client(api_key=api_key)
         self.model = model
 
+    def _retry_wait(self, error: Exception, attempt: int) -> float | None:
+        if isinstance(error, errors.APIError):
+            if error.code not in RETRYABLE_HTTP_CODES:
+                return None
+            match = re.search(r'retry in (\d+\.?\d*)s', str(error))
+            return float(match.group(1)) if match else float(2 ** attempt)
+        return 1.0
+
+    def _config(self, system_prompt: str, temperature: float, max_output_tokens: int | None, timeout: float, **extra):
+        if max_output_tokens is not None:
+            extra["max_output_tokens"] = max_output_tokens
+        server_timeout = max(GOOGLE_MIN_SERVER_TIMEOUT_SECONDS, math.ceil(timeout))
+        return types.GenerateContentConfig(
+            temperature=temperature,
+            system_instruction=system_prompt,
+            http_options=types.HttpOptions(
+                timeout=max(1, int(timeout * 1000)),
+                headers={"X-Server-Timeout": str(server_timeout)},
+            ),
+            **extra,
+        )
+
+    @staticmethod
+    def _contents(user_prompt: str, conversation_history: List[dict] | None) -> list:
+        contents = [
+            types.Content(
+                role="user" if entry["role"] == "user" else "model",
+                parts=[types.Part(text=entry["content"])],
+            )
+            for entry in conversation_history or []
+        ]
+        contents.append(types.Content(role="user", parts=[types.Part(text=user_prompt)]))
+        return contents
+
+    def _generate(
+        self,
+        contents,
+        system_prompt: str,
+        temperature: float,
+        max_output_tokens: int | None,
+        clean: Callable[[str], str] = clean_response,
+        **extra,
+    ) -> str:
+        def send(timeout: float) -> str:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=self._config(system_prompt, temperature, max_output_tokens, timeout, **extra),
+            )
+            return clean(response.text or "")
+
+        return self._with_retries(send)
+
     def generate(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
-        result = self._generate_internal(system_prompt, user_prompt, temperature, max_output_tokens)
-        if result is None:
-            time.sleep(3)
-            result = self._generate_internal(system_prompt, user_prompt, temperature, max_output_tokens)
-        if result is None:
-            return "（API 暫時無法回應，請稍後重試）"
-        return result
+        return self._generate(user_prompt, system_prompt, temperature, max_output_tokens)
 
     def generate_json(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str:
-        result = self._generate_json_internal(system_prompt, user_prompt, temperature, max_output_tokens)
-        if result is None:
-            time.sleep(3)
-            result = self._generate_json_internal(system_prompt, user_prompt, temperature, max_output_tokens)
-        if result is None:
-            return "{}"
-        return result
-
-    def _generate_internal(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str | None:
-        config_kwargs = {
-            "temperature": temperature,
-            "system_instruction": system_prompt,
-        }
-        if max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = max_output_tokens
-        config = types.GenerateContentConfig(**config_kwargs)
-
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=user_prompt,
-                    config=config,
-                )
-
-                raw_text = ""
-                if hasattr(response, 'text') and response.text:
-                    raw_text = response.text.strip()
-                elif hasattr(response, 'candidates') and response.candidates:
-                    candidate = response.candidates[0]
-                    if hasattr(candidate, 'content') and candidate.content:
-                        if hasattr(candidate.content, 'parts') and candidate.content.parts:
-                            raw_text = candidate.content.parts[0].text.strip()
-                else:
-                    raw_text = str(response).strip()
-
-                if not raw_text:
-                    if attempt < max_retries - 1:
-                        time.sleep(1)
-                        continue
-                    return None
-
-                cleaned_text = clean_response(raw_text)
-                return cleaned_text
-
-            except Exception as e:
-                error_str = str(e)
-                retry_delay = None
-                if "retryDelay" in error_str or "Please retry in" in error_str:
-                    match = re.search(r'retry in (\d+\.?\d*)s', error_str)
-                    if match:
-                        retry_delay = float(match.group(1))
-
-                is_retryable = any(
-                    code in error_str
-                    for code in ["429", "500", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE", "INTERNAL"]
-                )
-
-                if is_retryable and attempt < max_retries - 1:
-                    wait_time = retry_delay if retry_delay else (2 ** attempt)
-                    time.sleep(wait_time)
-                    continue
-
-                return None
-
-        return None
-
-    def _generate_json_internal(self, system_prompt: str, user_prompt: str, temperature: float, max_output_tokens: int | None = None) -> str | None:
-        config_kwargs = {
-            "temperature": temperature,
-            "system_instruction": system_prompt,
-            "response_mime_type": "application/json",
-        }
-        if max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = max_output_tokens
-        config = types.GenerateContentConfig(**config_kwargs)
-
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=user_prompt,
-                    config=config,
-                )
-
-                raw_text = ""
-                if hasattr(response, 'text') and response.text:
-                    raw_text = response.text.strip()
-                elif hasattr(response, 'candidates') and response.candidates:
-                    candidate = response.candidates[0]
-                    if hasattr(candidate, 'content') and candidate.content:
-                        if hasattr(candidate.content, 'parts') and candidate.content.parts:
-                            raw_text = candidate.content.parts[0].text.strip()
-                else:
-                    raw_text = str(response).strip()
-
-                if not raw_text:
-                    if attempt < max_retries - 1:
-                        time.sleep(1)
-                        continue
-                    return None
-
-                return raw_text
-
-            except Exception as e:
-                error_str = str(e)
-                if any(code in error_str for code in ["429", "500", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE", "INTERNAL"]):
-                    if attempt < max_retries - 1:
-                        time.sleep(2 ** attempt)
-                        continue
-                return None
-
-        return None
+        return self._generate(
+            user_prompt, system_prompt, temperature, max_output_tokens,
+            clean=str.strip, response_mime_type="application/json",
+        )
 
     def generate_stream(self, system_prompt: str, user_prompt: str, temperature: float, conversation_history: List[dict] = None, max_output_tokens: int | None = None) -> Generator[str, None, None]:
-        config_kwargs = {
-            "temperature": temperature,
-            "system_instruction": system_prompt,
-        }
-        if max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = max_output_tokens
-        config = types.GenerateContentConfig(**config_kwargs)
-
-        if conversation_history:
-            from google.genai import types as gt
-            contents: list = []
-            for entry in conversation_history:
-                role = "user" if entry["role"] == "user" else "model"
-                contents.append(
-                    gt.Content(
-                        role=role,
-                        parts=[gt.Part(text=entry["content"])],
-                    )
-                )
-            contents.append(
-                gt.Content(
-                    role="user",
-                    parts=[gt.Part(text=user_prompt)],
-                )
-            )
-        else:
-            contents = user_prompt
-
-        full_text = ""
+        """逐段回傳模型原文。中途失敗、逾時或整段沒有文字都拋 ProviderError，已回傳的部分由呼叫端處理。"""
+        timeout = self._time_left()
+        self.attempts += 1
+        got_text = False
         try:
             for chunk in self.client.models.generate_content_stream(
                 model=self.model,
-                contents=contents,
-                config=config,
+                contents=self._contents(user_prompt, conversation_history),
+                config=self._config(system_prompt, temperature, max_output_tokens, timeout),
             ):
                 if chunk.text:
-                    full_text += chunk.text
+                    got_text = True
                     yield chunk.text
+                self._time_left()
+        except ProviderError:
+            raise
         except Exception as e:
-            if not full_text:
-                yield f"[串流失敗: {str(e)}]"
+            raise ProviderError(f"{type(e).__name__}: {e}") from e
+        if not got_text:
+            raise ProviderError("模型回傳空內容")
 
     def generate_with_history(
         self,
@@ -413,184 +347,48 @@ class GoogleAIStudioProvider(LLMProvider):
         conversation_history: List[dict] = None,
         max_output_tokens: int | None = None,
     ) -> str:
-        result = self._generate_with_history_internal(system_prompt, user_prompt, temperature, conversation_history, max_output_tokens)
-        if result is None:
-            time.sleep(3)
-            result = self._generate_with_history_internal(system_prompt, user_prompt, temperature, conversation_history, max_output_tokens)
-        if result is None:
-            return "（API 暫時無法回應，請稍後重試）"
-        return result
-
-    def summarize(self, prompt: str, max_tokens: int = 1000) -> str | None:
-        """使用記憶模型摘要對話。若 MEMORY_MODEL 未設定則 fallback 到主模型。"""
-        model = os.getenv("MEMORY_MODEL", "") or self.model
-        try:
-            from google.genai import types as gt
-            response = self.client.models.generate_content(
-                model=model,
-                contents=[gt.Content(role="user", parts=[gt.Part(text=prompt)])],
-                config=gt.GenerateContentConfig(
-                    temperature=0.6,
-                    max_output_tokens=max_tokens,
-                ),
-            )
-
-            # 嘗試直接取 response.text（SDK 可能在安全過濾時拋 ValueError）
-            raw_text = None
-            try:
-                if response and response.text:
-                    raw_text = response.text.strip()
-            except (ValueError, AttributeError) as text_err:
-                # response.text 存取失敗，嘗試從 candidates 手動提取
-                log_error(
-                    "providers", "GoogleAIStudioProvider.summarize",
-                    text_err,
-                    {"model": model, "note": "response.text 存取失敗，嘗試 fallback"},
-                )
-
-            # Fallback: 手動從 candidates 提取文字
-            if not raw_text and hasattr(response, "candidates") and response.candidates:
-                candidate = response.candidates[0]
-                # 記錄 finish_reason 以供診斷
-                finish_reason = getattr(candidate, "finish_reason", None)
-                if hasattr(candidate, "content") and candidate.content:
-                    if hasattr(candidate.content, "parts") and candidate.content.parts:
-                        raw_text = candidate.content.parts[0].text.strip()
-
-                if not raw_text:
-                    # 有 candidate 但沒文字 — 可能是安全過濾
-                    safety_ratings = getattr(candidate, "safety_ratings", None)
-                    log_error(
-                        "providers", "GoogleAIStudioProvider.summarize",
-                        RuntimeError("API 回應無文字內容"),
-                        {"model": model, "finish_reason": str(finish_reason),
-                         "safety_ratings": str(safety_ratings)[:300] if safety_ratings else "N/A",
-                         "prompt_len": len(prompt)},
-                    )
-                    print(f"⚠️ [記憶摘要] Google summarize: 回應無文字 — finish_reason={finish_reason}")
-                    return None
-
-            # 完全沒有 candidates
-            if not raw_text:
-                has_candidates = hasattr(response, "candidates") and bool(response.candidates)
-                prompt_feedback = getattr(response, "prompt_feedback", None)
-                log_error(
-                    "providers", "GoogleAIStudioProvider.summarize",
-                    RuntimeError("API 回應為空（無 candidates）"),
-                    {"model": model, "has_candidates": has_candidates,
-                     "prompt_feedback": str(prompt_feedback)[:300] if prompt_feedback else "N/A",
-                     "prompt_len": len(prompt)},
-                )
-                print(f"⚠️ [記憶摘要] Google summarize: 回應完全為空 — has_candidates={has_candidates}, prompt_feedback={prompt_feedback}")
-                return None
-
-            return raw_text
-
-        except Exception as exc:
-            log_error(
-                "providers", "GoogleAIStudioProvider.summarize", exc,
-                {"model": model, "prompt_len": len(prompt)},
-            )
-            print(f"⚠️ [記憶摘要] Google summarize 失敗: {type(exc).__name__}: {exc}")
-        return None
-
-    def _generate_with_history_internal(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        temperature: float,
-        conversation_history: List[dict] = None,
-        max_output_tokens: int | None = None,
-    ) -> str | None:
-        config_kwargs = {
-            "temperature": temperature,
-            "system_instruction": system_prompt,
-        }
-        if max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = max_output_tokens
-        config = types.GenerateContentConfig(**config_kwargs)
-
-        from google.genai import types as gt
-        contents: List[gt.Content] = []
-
-        if conversation_history:
-            for entry in conversation_history:
-                role = "user" if entry["role"] == "user" else "model"
-                contents.append(
-                    gt.Content(
-                        role=role,
-                        parts=[gt.Part(text=entry["content"])],
-                    )
-                )
-
-        contents.append(
-            gt.Content(
-                role="user",
-                parts=[gt.Part(text=user_prompt)],
-            )
-        )
-
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=contents,
-                    config=config,
-                )
-
-                raw_text = ""
-                if hasattr(response, 'text') and response.text:
-                    raw_text = response.text.strip()
-                elif hasattr(response, 'candidates') and response.candidates:
-                    candidate = response.candidates[0]
-                    if hasattr(candidate, 'content') and candidate.content:
-                        if hasattr(candidate.content, 'parts') and candidate.content.parts:
-                            raw_text = candidate.content.parts[0].text.strip()
-                else:
-                    raw_text = str(response).strip()
-
-                if not raw_text:
-                    if attempt < max_retries - 1:
-                        time.sleep(1)
-                        continue
-                    return None
-
-                cleaned_text = clean_response(raw_text)
-                return cleaned_text
-
-            except Exception as e:
-                error_str = str(e)
-                retry_delay = None
-                if "retryDelay" in error_str or "Please retry in" in error_str:
-                    match = re.search(r'retry in (\d+\.?\d*)s', error_str)
-                    if match:
-                        retry_delay = float(match.group(1))
-
-                is_retryable = any(
-                    code in error_str
-                    for code in ["429", "500", "503", "RESOURCE_EXHAUSTED", "UNAVAILABLE", "INTERNAL"]
-                )
-
-                if is_retryable and attempt < max_retries - 1:
-                    wait_time = retry_delay if retry_delay else (2 ** attempt)
-                    time.sleep(wait_time)
-                    continue
-
-                return None
-
-        return None
+        contents = self._contents(user_prompt, conversation_history)
+        return self._generate(contents, system_prompt, temperature, max_output_tokens)
 
 
-def get_provider(config: AgentConfig) -> LLMProvider:
-    backend = (config.backend or "mock").lower()
+def _backend(config: AgentConfig) -> str:
+    return (config.backend or "").strip().lower() or "mock"
 
+
+def model_name(config: AgentConfig) -> str:
+    """實際會送出的模型名；mock 沒有模型。"""
+    backend = _backend(config)
+    if backend in GOOGLE_BACKENDS:
+        return config.google_model
+    return config.ai_model if backend == "vllm" else "mock"
+
+
+def validate_backend(config: AgentConfig) -> None:
+    """設定不足以送出請求時拋 RuntimeError；只有明確的 mock 或未設定才會使用 mock。"""
+    backend = _backend(config)
+    if backend not in KNOWN_BACKENDS:
+        raise RuntimeError(f"不支援的 LLM_BACKEND：{config.backend!r}，可用：{'、'.join(KNOWN_BACKENDS)}")
+    required = {}
     if backend == "vllm":
-        api_url = os.getenv("AI_API_URL", "")
-        if not api_url:
-            raise RuntimeError("AI_API_URL is required for vLLM.")
-        return VllmProvider(api_url, os.getenv("AI_API_KEY", ""), config.ai_model)
-    if backend in ("google", "google_ai_studio", "gemini"):
-        return GoogleAIStudioProvider(os.getenv("GOOGLE_API_KEY", ""), config.google_model)
+        required = {"AI_API_URL": os.getenv("AI_API_URL", ""), "AI_MODEL": config.ai_model}
+    elif backend in GOOGLE_BACKENDS:
+        required = {"GOOGLE_API_KEY": os.getenv("GOOGLE_API_KEY", ""), "GOOGLE_MODEL": config.google_model}
+    missing = [name for name, value in required.items() if not (value or "").strip()]
+    if missing:
+        raise RuntimeError(f"LLM_BACKEND={backend} 缺少設定：{'、'.join(missing)}")
 
-    return MockProvider()
+
+def get_provider(config: AgentConfig, deadline: float | None = None) -> LLMProvider:
+    """deadline：time.monotonic() 時刻，這個 provider 的所有請求與重試都不得超過。"""
+    validate_backend(config)
+    backend = _backend(config)
+    if backend == "vllm":
+        provider: LLMProvider = VllmProvider(
+            os.getenv("AI_API_URL", "").strip(), os.getenv("AI_API_KEY", ""), config.ai_model.strip()
+        )
+    elif backend in GOOGLE_BACKENDS:
+        provider = GoogleAIStudioProvider(os.getenv("GOOGLE_API_KEY", "").strip(), config.google_model.strip())
+    else:
+        provider = MockProvider()
+    provider.deadline = deadline
+    return provider

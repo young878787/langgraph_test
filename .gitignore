@@ -58,6 +58,9 @@ skills-lock.json
 *.log
 logs/*.md
 
+# 本機對話存檔
+/data/
+
 
 # Local AI models (licenses: see docs/plans; not for redistribution)
 AI_models/

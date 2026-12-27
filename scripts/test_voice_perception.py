@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import threading
 import unittest
+from concurrent.futures import wait
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from agent.config import AgentConfig
+from agent.nodes import judge
 from agent.nodes.judge import judge_input
 from agent.perception import speech_emotion, va_emotion
 from agent.perception.asr import StreamingSpeech
@@ -241,7 +243,7 @@ class VoiceSessionTests(unittest.TestCase):
         for start in range(0, len(data), size):
             events += session.feed_pcm16(data[start:start + size])
         events += session.stop_capture()
-        return normalized(events)
+        return normalized(events + drain_emotions(session))
 
     def test_any_chunking_gives_the_same_event_sequence(self) -> None:
         rng = np.random.default_rng(7)
@@ -253,7 +255,7 @@ class VoiceSessionTests(unittest.TestCase):
         for prob in (0.1, 0.9):
             reference = self.run_chunks(data, len(data), prob)
             self.assertTrue(any(e["type"] == "final" for e in reference))
-            self.assertEqual(reference[-1]["type"], "capture_stopped")
+            self.assertEqual(without_emotion(reference)[-1]["type"], "capture_stopped")
             for size in (1, 511, 1600, 4000):
                 with self.subTest(prob=prob, size=size):
                     events = self.run_chunks(data, size, prob)
@@ -283,6 +285,12 @@ class VoiceSessionTests(unittest.TestCase):
         self.assertEqual(session.stop_capture(), [])
         with self.assertRaises(ValueError):
             session.stop_capture("limit")
+
+
+def drain_emotions(session: VoiceSession) -> list[dict]:
+    """等背景評分做完再取回；正式呼叫端不等，定期呼叫 poll_events。"""
+    wait([item.future for item in session._pending], timeout=5)
+    return session.poll_events()
 
 
 def emotions(events: list[dict]) -> list[dict]:
@@ -322,13 +330,13 @@ class SpeechEmotionSessionTests(unittest.TestCase):
         done = finals(events)
         self.assertEqual(len(done), 1)
         self.assertEqual(emotions(events), [])
-        release.set()
         events = session.stop_capture()
-        self.assertEqual(emotions(events), [{
+        self.assertEqual([e["type"] for e in events], ["capture_stopped"])
+        release.set()
+        self.assertEqual(drain_emotions(session), [{
             "type": "speech_emotion", "utterance_id": done[0]["utterance_id"], "top": "neutral",
             "scores": {"neutral": 1.0}, "model_sha": "fakesha22222", "samples": len(ONE_TURN), "error": "",
         }])
-        self.assertEqual(events[-1]["type"], "capture_stopped")
         self.assertEqual(calls, [len(ONE_TURN)])
 
     def test_scorer_error_is_reported_and_capture_continues(self) -> None:
@@ -337,7 +345,7 @@ class SpeechEmotionSessionTests(unittest.TestCase):
 
         session = self.start(broken)
         events = session.feed_pcm16(pcm16(ONE_TURN)) + session.feed_pcm16(pcm16(ONE_TURN))
-        events += session.stop_capture()
+        events += session.stop_capture() + drain_emotions(session)
         self.assertEqual(len(finals(events)), 2)
         got = emotions(events)
         self.assertEqual([e["utterance_id"] for e in got], [e["utterance_id"] for e in finals(events)])
@@ -372,7 +380,8 @@ VALID_NORMAL_JUDGE = """{
   "target": "assistant",
   "state_delta_suggestion": {}
 }"""
-VA_KEYS = {"va_valence", "va_arousal", "va_model_sha", "va_error"}
+# turn_deadline 是每次呼叫的時刻，兩次本來就不同，不屬於判斷結果。
+VA_KEYS = {"va_valence", "va_arousal", "va_model_sha", "va_error", "turn_deadline"}
 
 
 class _SequenceProvider:
@@ -387,7 +396,18 @@ class _SequenceProvider:
 
 
 def _run_judge(outputs: list[str], scorer) -> dict:
-    with patch("agent.nodes.judge.get_provider", return_value=_SequenceProvider(outputs)), \
+    start_va = judge._start_va
+
+    def scored_before_judge_returns(text: str):
+        future = start_va(text)
+        wait([future], timeout=5)
+        with judge._VA_SLOT:  # 名額在結果出來之後才歸還；等到歸還，下一次呼叫才不會被略過
+            pass
+        return future
+
+    # VA 不等人，沒算完就略過；這裡固定讓它先算完，才能比對分數。
+    with patch.object(judge, "_start_va", scored_before_judge_returns), \
+            patch("agent.nodes.judge.get_provider", return_value=_SequenceProvider(outputs)), \
             patch.object(va_emotion, "score_text", scorer):
         return judge_input({"user_input": "我今天被老闆罵了，好難過"}, AgentConfig())
 

@@ -155,6 +155,9 @@ class AgentConfig:
     google_model: str = field(
         default_factory=lambda: os.getenv("GOOGLE_MODEL", "gemma-4-31b-it")
     )
+    # 一輪從收到輸入起，judge 與回覆的所有請求、重試、等待共用的總時限；judge 最多用掉其中一段。
+    turn_timeout_seconds: float = 30.0
+    judge_timeout_seconds: float = 10.0
     temperature: float = 0.85
     retry_temperature: float = 0.3
     judge_temperature: float = field(
@@ -165,15 +168,6 @@ class AgentConfig:
     burst_threshold: int = 3
     memory_enabled: bool = True
     max_history_turns: int = 10
-    memory_model: str = field(
-        default_factory=lambda: os.getenv("MEMORY_MODEL", "gemma-4-31b-it")
-    )
-    memory_summary_threshold: int = field(
-        default_factory=lambda: int(os.getenv("MEMORY_SUMMARY_THRESHOLD", "20"))
-    )
-    memory_max_output_tokens: int = field(
-        default_factory=lambda: int(os.getenv("MEMORY_MAX_OUTPUT_TOKENS", "1000"))
-    )
     short_chance: float = field(
         default_factory=lambda: float(os.getenv("SHORT_CHANCE", "0.45"))
     )

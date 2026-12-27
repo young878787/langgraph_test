@@ -109,7 +109,10 @@ def finalize_response(
     *,
     retry: Callable[[str], str | None] | None = None,
 ) -> FinalizedResponse:
-    """Apply one shared validation, corrective-retry, and fallback policy."""
+    """Apply one shared validation, corrective-retry, and fallback policy.
+
+    沒有內容代表呼叫失敗，回傳空字串，不以固定台詞頂替（契約 C15）；固定台詞只取代有內容但未通過檢查的回覆。
+    """
     validation = validate_response_invariants(state, response, config)
     rejection_reason = "" if validation.valid else validation.reason
     retry_count = 0
@@ -121,7 +124,7 @@ def finalize_response(
         validation = validate_response_invariants(state, response, config)
     fallback_reason = ""
     template_id = ""
-    if not validation.valid:
+    if not validation.valid and (response or "").strip():
         fallback_reason = validation.reason
         response, template_id = fallback_response_with_metadata(state)
         validation = validate_response_invariants(state, response, config)

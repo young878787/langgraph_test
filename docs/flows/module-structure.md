@@ -16,14 +16,15 @@ flowchart TD
     Main["main.py"] --> Graph["graph"]
     Main --> Scenario["scenario_runner"]
     Main --> Response["nodes.response"]
-    Main --> Writeback["nodes.writeback"]
+    Main --> HistoryStore["history_store"]
+    Main --> Providers["llm.providers"]
     Scenario --> Graph
     Graph --> Judge["nodes.judge"]
     Graph --> Emotion["nodes.emotion"]
     Graph --> Defect["nodes.defect"]
     Graph --> Tone["nodes.tone<br/>含 tone_flow、tone_goal、tone_performance"]
     Graph --> Response
-    Graph --> Writeback
+    Graph --> Writeback["nodes.writeback"]
     Judge --> Classifier["nodes.classifier"]
     Graph --> State["state"]
     State --> Config["config"]
@@ -43,11 +44,8 @@ flowchart TD
     Response --> Validators["llm.validators"]
     Response --> OutputParser["llm.output_parser"]
     Response --> Logger
-    Writeback["nodes.writeback"] --> Providers
-    Writeback --> MemoryQuality["memory_quality"]
-    Writeback --> OutputParser
+    Writeback["nodes.writeback"] --> OutputParser
     Writeback --> TaskStatus
-    Writeback --> Logger
     Tone["nodes.tone_flow"] --> Vocab["llm.vocab"]
     Prompting --> Vocab
     Prompting --> OutputParser
@@ -59,7 +57,7 @@ flowchart TD
     TaskStatus --> OutputParser
 ```
 
-- 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`memory_quality`、`nodes.tone_performance`、`perception.*`。
+- 最底層（不依賴 `agent` 內其他模組）：`config`、`utils`、`llm.output_parser`、`llm.vocab`、`history_store`、`nodes.tone_performance`、`perception.*`。
 - `perception` 子套件只在內部互相 import（`voice_session` → `asr` → `smart_turn`，`asr` 在函式內延遲 import `smart_turn`，`voice_session` 在函式內延遲 import `speech_emotion`），`__init__.py` 為空、不 re-export；除了 `nodes.judge` 的延遲 import，沒有其他模組 import `perception`。語音模組目前沒有呼叫端（沒有前端、`main.py` 沒有語音模式）。
 - `state` 只依賴 `config`；`logger` 只依賴 `state`。
 - `llm.providers` 在 import 時就會載入 `google.genai`；只要 import `agent.nodes` 就會載入，與選用哪個 backend 無關。
@@ -72,7 +70,7 @@ flowchart TD
 
 | 模組 | 職責 | 純函式／IO |
 |---|---|---|
-| `config` | `AgentConfig` dataclass：關鍵字清單、情緒參數、traits、backend／模型、長度與記憶門檻；模組載入時 `load_dotenv()` | 讀環境變數 |
+| `config` | `AgentConfig` dataclass：關鍵字清單、情緒參數、traits、backend／模型、長度與保留輪數；模組載入時 `load_dotenv()` | 讀環境變數 |
 | `state` | `AgentState` TypedDict、各 Literal 型別、`STANCE_LABELS`／`STANCE_DESCRIPTIONS`／`STANCE_EMOJI`、`initial_state` | 純 |
 | `graph` | `build_graph`（7 節點的 StateGraph）、`new_state` | 純 |
 | `nodes.classifier` | 關鍵字訊號 → 規則分類（`classify_input`） | 純 |
@@ -83,23 +81,23 @@ flowchart TD
 | `nodes.tone_goal` | `decide_response_goal` | 純 |
 | `nodes.tone_flow` | `FLOW_MATRIX` 與 `decide_response_flow` | 純（隨機） |
 | `nodes.tone_performance` | character_state → resolved_emotion → acting_brief → expression_projection | 純 |
-| `nodes.response` | 產生回覆、守門、重試、fallback | 外部 LLM |
-| `nodes.writeback` | 歷史、trigger 計數、長期記憶批次摘要、task status、Live2D／TTS 對應 | 外部 LLM（摘要） |
-| `llm.providers` | `MockProvider`、`VllmProvider`、`GoogleAIStudioProvider`、`get_provider` | 外部服務 |
-| `llm.prompting` | 回覆用 system prompt 組裝（6 個區塊＋字數、近期台詞、摘要、記憶） | 純（詞彙素材有隨機） |
+| `nodes.response` | 產生回覆（串流與非串流）、守門、重試、fallback | 外部 LLM |
+| `nodes.writeback` | 最近 10 輪原文、trigger 計數、task status、Live2D／TTS 對應 | 純 |
+| `llm.providers` | `MockProvider`、`VllmProvider`、`GoogleAIStudioProvider`、`get_provider`、`validate_backend`；失敗一律拋 `ProviderError` | 外部服務 |
+| `llm.prompting` | 回覆用 system prompt 組裝（6 個區塊＋字數、近期台詞、狀態摘要） | 純（詞彙素材有隨機） |
 | `llm.judging` | Judge 的 system／user prompt 與 `VALID_CATEGORIES` | 純 |
 | `llm.judge_validators` | Judge JSON 解析與正規化、rule 版 event_analysis | 純 |
 | `llm.validators` | 回覆守門 `finalize_response`、風格訊號、fallback 台詞 | 純（fallback 台詞有隨機） |
-| `llm.output_parser` | `clean_response`、`smart_truncate` | 純 |
+| `llm.output_parser` | `clean_response`、`smart_truncate`、`streamable_text`、`may_be_wrapped` | 純 |
 | `llm.vocab` | 依情緒區間抽詞彙素材（`get_emotion_zone`、`sample_vocab_palette`、`sample_tone_tweak`） | 純（隨機，模組層級去重佇列） |
 | `task_status` | 任務成果事實（`last_task_status`）、fake_praise 判斷、prompt／摘要格式化 | 純 |
-| `memory_quality` | 摘要清理、驗證、結構化 fallback | 純 |
-| `logger` | 寫 `logs/error.log`、`logs/prompts.md`、`logs/memory.md` | 檔案 IO |
+| `history_store` | 連續對話模式的原文存檔 `load`、`save`、`clear` | 檔案 IO |
+| `logger` | 寫 `logs/error.log`、`logs/prompts.md` | 檔案 IO |
 | `scenario_runner` | `SCENARIOS`（15 句）、`CONTINUOUS_SCENARIO`（17 句）與獨立場景執行函式 | 讀 `.env`、打 LLM |
 | `utils` | `clamp` | 純 |
 | `perception.asr` | `StreamingSpeech`：Silero VAD 逐窗、sherpa-onnx 串流 ASR、partial／final 事件、Smart Turn＋靜音保底判停、60 s 上限（移植自 cmu_chat `voice.py`，不含標點、echo guard、narrative idle） | 讀 `AI_models/`、CPU 推論 |
 | `perception.smart_turn` | numpy 版 Whisper log-mel、Smart Turn v3 ONNX → `END_OF_TURN` 機率（輸出是 logit，自己套 sigmoid） | 讀 `AI_models/`、CPU 推論 |
-| `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`stop_capture`，事件格式沿用 cmu_chat）；每個 final 交給 `speech-emotion` 背景執行緒，結果以之後的 `speech_emotion` 事件送出（決策見 [0003](../decisions/0003-speech-emotion.md)） | 同 `asr`、背景執行緒 |
+| `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`poll_events`／`stop_capture`，事件格式沿用 cmu_chat）；每個 final 交給 `speech-emotion` 背景執行緒，結果以之後的 `speech_emotion` 事件送出，上限見 M.6（決策見 [0003](../decisions/0003-speech-emotion.md)） | 同 `asr`、背景執行緒 |
 | `perception.speech_emotion` | `OnnxScorer`、`score_audio`：一句的最後 ≤8 s 音訊 → 9 類機率、top、model_sha（emotion2vec_plus_base 自行匯出的 fp32 ONNX） | 讀 `AI_models/`、CPU 推論 |
 | `perception.va_emotion` | `OnnxScorer`、`score_text`：單句 → (V, A, model_sha)，clip 到 1～9（移植自 cmu_chat `emotion.py` 的 scorer） | 讀 `AI_models/`、CPU 推論 |
 
@@ -118,17 +116,16 @@ flowchart TD
 | state 的 `stream_phase`、`chat_vibe` | `prompting` 會讀，但沒有任何程式寫入非預設值，恆為 `unknown`／空字串 |
 | state 的 `artifact_observation` | `task_status.build_task_status` 會讀，但正式流程沒有寫入（只有測試注入），因此成果是否產出只會是 policy 推定或 unknown |
 | `providers.MockProvider.generate` 的「策略：…」分支 | 對應舊版 prompt；現行 prompt 不含這些字樣，mock 回覆恆為預設台詞 |
-| `AgentConfig.streaming_enabled` | 只在 `main.py` 與 backend 條件一起判斷，且只有 Google 系 backend 會真的串流 |
+| `AgentConfig.streaming_enabled` | `response.generate_response` 會讀，但只有 `supports_streaming` 為 True 的 provider（目前只有 Google）會真的串流 |
 
 ### M.3 環境變數（`.env.example`）
 
 | 變數 | 對應欄位 | 預設 |
 |---|---|---|
-| `LLM_BACKEND` | `AgentConfig.backend` | mock（另有 vllm、google／google_ai_studio／gemini） |
-| `AI_API_URL`、`AI_API_KEY`、`AI_MODEL` | `providers.get_provider`、`AgentConfig.ai_model` | 模型 BIRC-LLM；URL 必填，KEY 可空 |
+| `LLM_BACKEND` | `AgentConfig.backend` | 未設定或空白為 mock（另有 vllm、google／google_ai_studio／gemini）；其他值報錯，不轉 mock |
+| `AI_API_URL`、`AI_API_KEY`、`AI_MODEL` | `providers.get_provider`、`AgentConfig.ai_model` | 模型未設定時為 BIRC-LLM，寫成空白則報錯；URL 必填，KEY 可空 |
 | `GOOGLE_API_KEY`、`GOOGLE_MODEL` | `providers.get_provider`、`AgentConfig.google_model` | 模型 gemma-4-31b-it |
 | `REASONING_MODEL` | `AgentConfig.reasoning_model` | 關；開啟時 prompt 允許 `<think>` |
-| `MEMORY_MODEL`、`MEMORY_SUMMARY_THRESHOLD`、`MEMORY_MAX_OUTPUT_TOKENS` | 摘要模型、批次門檻、輸出上限 | gemma-4-31b-it、20、1000 |
 | `JUDGE_TEMPERATURE`、`JUDGE_MAX_OUTPUT_TOKENS` | Judge 取樣設定 | 0.1、150 |
 | `VERBOSE_TEMPERATURE` | long／long_long 的 temperature | 0.92 |
 | `SHORT_MAX_TOKENS`、`MEDIUM_MAX_TOKENS`、`LONG_MAX_TOKENS`、`LONG_LONG_MAX_TOKENS` | 各長度的輸出上限 | 50、90、150、250 |
@@ -139,10 +136,10 @@ flowchart TD
 | 資源 | 寫入者 | 說明 |
 |---|---|---|
 | `logs/error.log` | `logger.log_error` | 例外紀錄 |
-| `logs/prompts.md` | `logger.log_prompt` | 每輪 prompt、回覆、姿態、節奏、judge 來源、VA 效價／喚醒等 |
-| `logs/memory.md` | `logger.log_memory_summary` | 每次批次摘要的輸入、輸出、來源（llm／structured_fallback） |
-| 遠端 vLLM（OpenAI 相容 `/v1/chat/completions`） | `providers.VllmProvider` | `urllib` 直連，單次請求逾時 30 秒、最多嘗試 3 次（429／5xx 指數退避） |
-| Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 內部最多嘗試 3 次；外層 `generate*` 失敗再等 3 秒重跑一輪 |
+| `logs/prompts.md` | `logger.log_prompt` | 每輪 prompt、回覆與結果、實際後端／模型／溫度／串流、首字與總耗時、呼叫次數、姿態、節奏、judge 來源、VA 效價／喚醒等 |
+| `data/chat_history.json`（不進版控） | `history_store.save` | 選單 3 最近 10 輪對話原文，未加密；`reset` 會刪除 |
+| 遠端 vLLM（OpenAI 相容 `/v1/chat/completions`） | `providers.VllmProvider` | `urllib` 直連，單次請求逾時為 30 秒與本輪剩餘時間取小、最多嘗試 3 次（429／5xx 指數退避） |
+| Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 逾時與次數同上，伺服器端期限（`X-Server-Timeout`）最少 10 秒；`generate_stream` 不自行重試。SDK 的逾時只限單次讀取，非串流回應若慢慢吐資料可能超過總時限 |
 | `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`cmu_emo_bert/onnx/`（VA）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
 
 ### M.5 手動測試腳本（`scripts/`）
@@ -153,10 +150,25 @@ CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM
 |---|---|---|
 | `scripts/test_emotion_architecture.py` | unittest | emotion、tone、judge 解析、prompt 組裝 |
 | `scripts/test_judge_task_facts.py` | unittest | judge fallback、task status、fake_praise、emotion gate |
-| `scripts/test_memory_changes.py` | 自製 assert | `memory_quality`、`writeback` 摘要流程 |
+| `scripts/test_memory_changes.py` | 自製 assert | 短期上下文（契約 C17）：原文連續、截斷、重啟、沒有摘要呼叫；檔頭有舊摘要案例的逐項對應 |
+| `scripts/chat/test_chat_failures.py` | unittest | 呼叫失敗、總時限、後端設定（假 HTTP、假時鐘） |
+| `scripts/chat/test_chat_modes.py` | unittest | 選單 2、3 的歷史、重啟、reset、實送文字、存檔異常、紀錄數值 |
 | `scripts/test_output_parser_contract.py` | 自製 assert | `output_parser.clean_response` 與 provider 清理一致 |
 | `scripts/test_response_finalization.py` | 自製 assert | `validators.finalize_response` 與 fallback |
 | `scripts/test_voice_perception.py` | unittest | `perception.asr` 判停（替身模型）、`voice_session` 切塊與接口、`speech_emotion` 事件（替身 scorer）、judge 的 VA 欄位；本機有 VA／語音情緒模型時另跑真模型 |
+| `scripts/voice/test_background_limits.py` | unittest | 60 秒上限後重啟、off 尾句、斷線、滿載、過期、多個 session、慢 VA（替身與 Event） |
 | `scripts/replay_pipeline.py` | 決策重播 | 見 [replay-pipeline.md](replay-pipeline.md) |
 
-- 2026-12-14 以 `LLM_BACKEND=mock` 執行：前兩支 unittest（11、9 個案例）、`test_output_parser_contract`、`test_response_finalization` 通過；`test_memory_changes` **失敗**於 `test_summarize_worker_preserves_summary_without_extra_calls`——該測試的假 provider 回傳非七區塊摘要，現行 `writeback._summarize_worker` 要求 `memory_quality.is_structured_memory`，因此走 `structured_fallback`，與測試預期的 `llm` 不符（測試較舊，尚未跟上現行行為）。
+### M.6 觀察用評分的等待與佇列上限
+
+VA 與語音情緒只供記錄（決策見 [0008](../decisions/0008-chat-voice-and-emotion-recovery.md)），不得讓回覆或 final 等待。
+
+| 工作 | 佇列上限 | 等待上限 | 滿載時 | 過期與斷線 |
+|---|---|---|---|---|
+| VA（`judge._start_va`、`judge._collect_va`） | 1 筆（`judge._VA_SLOT`） | 0：judge 結束時沒算完就略過 | 略過本輪，`va_error` 記原因 | 遲到的結果不會被讀取，不跨輪 |
+| 語音情緒（`VoiceSession`） | 每個 session `MAX_SESSION_EMOTIONS`（4）、全部 `MAX_EMOTIONS`（8），含執行中 | 0：`feed_pcm16`、`stop_capture`、`poll_events` 都不等 | 拒收最新一句，立刻回 `error` 有值的 `speech_emotion` | 超過 `EMOTION_EXPIRY_SECONDS`（10 秒）改回錯誤事件；`"disconnect"` 與重新 `start_capture` 會丟棄前一段的結果 |
+
+- 執行中的推論無法中止，只標記放棄；名額要等執行緒真的取出才歸還，所以評分卡死時佇列也不會變長，新的一律拒收。
+- `stop_capture("off")` 立即回傳最後一句 final 與 `capture_stopped`；還沒算完的語音情緒之後用 `poll_events` 取回。
+- 達 60 秒上限後引擎會停止；再次 `start_capture` 會建立新引擎，前一句只留下 `unsubmitted`，不會重送。
+- 2026-12-27 本機實測真模型：VA 第一次約 680 ms、之後 10～13 ms；語音情緒滿載 8 筆、各 8 秒音訊，含載入模型共 6.3 秒。

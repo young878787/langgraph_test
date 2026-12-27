@@ -8,7 +8,6 @@ from typing import Optional
 LOG_DIR = Path(__file__).parent.parent.parent / "logs"
 ERROR_LOG = LOG_DIR / "error.log"
 PROMPT_MD = LOG_DIR / "prompts.md"
-MEMORY_MD = LOG_DIR / "memory.md"
 
 
 def init_logs() -> None:
@@ -37,21 +36,6 @@ def init_logs() -> None:
             f.flush()
     except Exception as e:
         print(f"警告：無法初始化 Markdown 日誌 {PROMPT_MD}: {e}")
-
-    try:
-        mem_header = f"""# 🧠 記憶摘要日誌
-
-> 生成時間: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
-> 記錄每次異步摘要的輸入對話與輸出結果，供回推記憶品質
-
----
-
-"""
-        with open(MEMORY_MD, "w", encoding="utf-8") as f:
-            f.write(mem_header)
-            f.flush()
-    except Exception as e:
-        print(f"警告：無法初始化記憶日誌 {MEMORY_MD}: {e}")
 
 
 def log_error(
@@ -120,6 +104,11 @@ def log_prompt(
     raw_llm_response: str = "",
     va_valence: Optional[float] = None,
     va_arousal: Optional[float] = None,
+    backend: str = "",
+    streamed: bool = False,
+    outcome: str = "",
+    error: str = "",
+    llm_calls: Optional[dict] = None,
 ) -> None:
     """
     記錄輸入輸出資訊到 prompts.md
@@ -154,6 +143,11 @@ def log_prompt(
         raw_llm_response=raw_llm_response,
         va_valence=va_valence,
         va_arousal=va_arousal,
+        backend=backend,
+        streamed=streamed,
+        outcome=outcome,
+        error=error,
+        llm_calls=llm_calls,
     )
 
 
@@ -223,6 +217,11 @@ def _write_markdown_log(
     raw_llm_response: str = "",
     va_valence: Optional[float] = None,
     va_arousal: Optional[float] = None,
+    backend: str = "",
+    streamed: bool = False,
+    outcome: str = "",
+    error: str = "",
+    llm_calls: Optional[dict] = None,
 ) -> None:
     """
     將日誌以現代化 Markdown 格式寫入 prompts.md
@@ -260,6 +259,14 @@ def _write_markdown_log(
 | 🌗 情緒區間 | {emotion_zone} |
 """
     
+    if outcome:
+        reason = " ".join(error.split()).replace("|", "\\|")[:200]
+        md_entry += f"| 📨 結果 | {outcome}{'：' + reason if reason else ''} |\n"
+    if backend:
+        md_entry += f"| 🔌 後端 | {backend}（{'串流' if streamed else '非串流'}） |\n"
+    if llm_calls:
+        counts = "、".join(f"{name} {c['calls']} 次（請求 {c['attempts']}）" for name, c in llm_calls.items())
+        md_entry += f"| 📞 LLM 呼叫 | {counts} |\n"
     if model:
         md_entry += f"| 🤖 模型 | `{model}` |\n"
     if temperature is not None:
@@ -281,7 +288,7 @@ def _write_markdown_log(
     if ttfb_ms is not None:
         md_entry += f"| ⏱️ 首字延遲 | {ttfb_ms:.0f}ms |\n"
     else:
-        md_entry += "| ⏱️ 首字延遲 | N/A (非串流) |\n"
+        md_entry += "| ⏱️ 首字延遲 | 無（沒有送出文字） |\n"
     if total_ms is not None:
         md_entry += f"| ⏱️ 總耗時 | {total_ms:.0f}ms |\n"
     if va_valence is not None and va_arousal is not None:
@@ -381,82 +388,3 @@ def _fmt_tone_label(tone_hints: str) -> str:
     if len(first_line) > 40:
         return first_line[:37] + "..."
     return first_line
-
-
-def log_memory_summary(
-    turn: int,
-    input_text: str,
-    output_text: str,
-    model: str = "default",
-    existing_memory: str = "",
-    source: str = "llm",
-    rejected_output: str = "",
-    ai_memory: str = "",
-) -> None:
-    """
-    記錄異步記憶摘要到 memory.md
-
-    Args:
-        turn: 觸發摘要時的回合數
-        input_text: 摘要前的對話內容
-        output_text: 完整結構化 Markdown（含摘要原文）
-        model: 使用的模型名稱
-        existing_memory: 合併前的現有長期記憶
-        source: 摘要來源，如 llm / structured_fallback / failed
-        rejected_output: 被品質閘門拒絕的原始輸出
-        ai_memory: AI 實際可讀的結構化重點（不含摘要原文）
-    """
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    entry = f"""
-## 🔄 Turn {turn} → 長期記憶更新
-
-> 🕐 **時間**: {timestamp}
-> 🤖 **模型**: `{model}`
-> 🧪 **來源**: `{source}`
-> 📝 **摘要對話數**: {input_text.count(chr(10)) + 1} 行
-
-### 📥 輸入（待摘要的對話）
-```
-{input_text}
-```
-"""
-    if existing_memory:
-        entry += f"""
-### 📋 合併前的現有記憶
-```
-{existing_memory}
-```
-"""
-
-    if rejected_output:
-        entry += f"""
-### 🚫 被拒絕的原始摘要輸出
-```text
-{rejected_output[:1000]}
-```
-"""
-
-    if ai_memory:
-        entry += f"""
-### 🤖 AI 可讀記憶
-```
-{ai_memory}
-```
-"""
-
-    entry += f"""
-### 📤 輸出（完整結構化摘要）
-```
-{output_text}
-```
-
----
-"""
-
-    try:
-        with open(MEMORY_MD, "a", encoding="utf-8") as f:
-            f.write(entry)
-            f.flush()
-    except Exception as e:
-        print(f"警告：無法寫入記憶日誌: {e}")

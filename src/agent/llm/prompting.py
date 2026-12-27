@@ -261,10 +261,6 @@ def build_prompts(state: AgentState) -> tuple[str, str]:
     if memory_enabled and summary:
         system_lines.append(f"狀態摘要：{summary}")
 
-    long_term = state.get("long_term_memory", "")
-    if memory_enabled and long_term:
-        system_lines.append(f"【長期記憶】\n{long_term}")
-
     system_lines.extend([
         "【輸出要求】",
         "只輸出角色台詞純文字，不要輸出 JSON、markdown、欄位名稱、引號外殼或任何說明。",

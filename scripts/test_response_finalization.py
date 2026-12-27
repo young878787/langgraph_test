@@ -40,12 +40,18 @@ def main() -> None:
     assert finalized.rejection_reason == "acknowledges_unproduced_artifact"
     assert not finalized.fallback_reason
     assert retries and "do not claim" in retries[0]
-    fallback = finalize_response(plain, "", config)
-    assert fallback.fallback_reason == "empty_response"
+    # 沒有內容＝呼叫失敗：保持空字串，不換成固定台詞（契約 C15、修復計畫 P1）。
+    failed = finalize_response(plain, "", config, retry=lambda instruction: "")
+    assert failed.response == ""
+    assert not failed.validation.valid and failed.validation.reason == "empty_response"
+    assert not failed.fallback_reason and not failed.fallback_template_id
+    # 有內容但連續兩次未通過檢查，才使用固定台詞。
+    fallback = finalize_response(plain, "嗯", config, retry=lambda instruction: "喔")
+    assert fallback.fallback_reason == "below_minimum_readable_length"
     assert fallback.fallback_template_id
     assert fallback.validation.valid
     deadpan = finalize_response(
-        {"action_stance": "deadpan", "response_length": "medium"}, "", config
+        {"action_stance": "deadpan", "response_length": "medium"}, "嗯", config
     )
     assert deadpan.validation.valid
     assert deadpan.fallback_template_id == "safety.readable.1"
