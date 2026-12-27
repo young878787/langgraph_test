@@ -1,11 +1,14 @@
-"""V6 觸發對的內容：直接指定六欄，比對寫死的預期（情緒卡、級別、語氣、意願、temperature、句數）。"""
+"""V6 觸發對的內容、V7 提示詞格式、V8 長劇本觸發。預期全部手寫，不得改用程式輸出覆寫。"""
 from __future__ import annotations
 
+import re
 import unittest
 from dataclasses import replace
 
-from long_script import FIELD_ORDER
+from long_script import FIELD_ORDER, LINES, deltas
+from trace_script import walk
 
+from agent.affect.cards import BOUNDARIES, CLOSING, ROLE_CARD, build_messages, turn_request, turn_thought
 from agent.affect.engine import AffectState, initial_state
 from agent.affect.expression import CLEAR, HIGH, LOW, MIDDLE, STRONG, express
 from agent.affect.params import FIELDS
@@ -87,6 +90,163 @@ class ToneTests(unittest.TestCase):
 
     def test_levels_cover_every_field(self) -> None:
         self.assertEqual(set(express(initial_state(0.0)).levels), set(FIELD_ORDER))
+
+
+# 每一段念頭文字的辨識片語；念頭裡出現的片語必須剛好等於預期。
+PHRASES = {
+    "平靜": "心情平平的", "害羞明顯": "臉頰微微發熱", "害羞強烈": "心跳好快", "開心明顯": "心裡暖暖的", "開心強烈": "輕飄飄的",
+    "生氣明顯": "有點火大", "生氣強烈": "胸口發燙", "難過明顯": "心裡悶悶的", "難過強烈": "鼻子發酸",
+    "副害羞": "夾著幾分不好意思", "副開心": "夾著一點高興", "副生氣": "夾著一股火氣", "副難過": "夾著一份委屈",
+    "並列": "兩種感覺一樣重", "破防": "全都藏不住了", "嘴硬": "話到嘴邊總會先硬一下", "坦率": "懶得再逞強",
+    "意願低": "講完這一點就停", "意願高": "還想繼續聊",
+}
+
+
+class ThoughtTests(unittest.TestCase):
+    def assert_thought(self, affect: AffectState, *expected: str) -> None:
+        thought = turn_thought(express(affect))
+        self.assertEqual({name for name, phrase in PHRASES.items() if phrase in thought}, set(expected), thought)
+        self.assertLessEqual(thought.count("。"), 4, thought)
+        self.assertTrue(thought.startswith("露西亞") and thought.endswith("。"), thought)
+
+    def test_only_the_expected_cards_appear(self) -> None:
+        self.assert_thought(initial_state(0.0), "平靜", "嘴硬")
+        self.assert_thought(state(), "平靜")
+        self.assert_thought(state(shy=0.4), "害羞明顯")
+        self.assert_thought(state(shy=0.65), "害羞強烈")
+        self.assert_thought(state(pleased=0.4), "開心明顯")
+        self.assert_thought(state(pleased=0.8), "開心強烈")
+        self.assert_thought(state(genuinely_angry=0.4), "生氣明顯")
+        self.assert_thought(state(genuinely_angry=0.65), "生氣強烈")
+        self.assert_thought(state(sad_or_hurt=0.4), "難過明顯")
+        self.assert_thought(state(sad_or_hurt=0.65), "難過強烈")
+
+    def test_secondary_emotion(self) -> None:
+        self.assert_thought(state(pleased=0.5, shy=0.4), "開心明顯", "副害羞")
+        self.assert_thought(state(shy=0.5, pleased=0.4), "害羞明顯", "副開心")
+        self.assert_thought(state(sad_or_hurt=0.5, genuinely_angry=0.4), "難過明顯", "副生氣")
+        self.assert_thought(state(genuinely_angry=0.5, sad_or_hurt=0.4), "生氣明顯", "副難過")
+
+    def test_breaking_adds_one_shared_line(self) -> None:
+        self.assert_thought(state(genuinely_angry=0.8), "生氣強烈", "破防", "坦率")
+        self.assert_thought(state(sad_or_hurt=0.8), "難過強烈", "破防", "坦率")
+        self.assert_thought(state(sad_or_hurt=0.8, genuinely_angry=0.4), "難過強烈", "副生氣", "破防", "坦率")
+        self.assert_thought(state(wants=0.1, sad_or_hurt=0.7, genuinely_angry=0.75),
+                            "生氣強烈", "難過強烈", "並列", "破防", "坦率", "意願低")
+
+    def test_masking_and_wants(self) -> None:
+        self.assert_thought(state(masking=0.2), "平靜", "坦率")
+        self.assert_thought(state(masking=0.8), "平靜", "嘴硬")
+        self.assert_thought(state(wants=0.2), "平靜", "意願低")
+        self.assert_thought(state(wants=0.8), "平靜", "意願高")
+
+    def test_sentence_rule(self) -> None:
+        for wants, rule in ((0.2, "- 這一則 1～2 句。"), (0.5, "- 這一則 2～3 句。"), (0.8, "- 這一則最多 4 句。")):
+            request = turn_request("嗨", express(state(wants=wants)))
+            self.assertEqual([line for line in request.splitlines() if line.startswith("- ")], [rule])
+
+
+class FormatTests(unittest.TestCase):
+    HISTORY = ({"role": "user", "content": "嗨"}, {"role": "assistant", "content": "幹嘛啦。"})
+    STATES = (initial_state(0.0), state(shy=0.7, pleased=0.5, wants=0.9),
+              state(genuinely_angry=0.9, sad_or_hurt=0.9, wants=0.1), state(masking=0.1, sad_or_hurt=0.3))
+
+    def test_messages(self) -> None:
+        text = "我 3 點 25 分到，帶 2 個咖哩麵包"
+        systems = set()
+        for affect in self.STATES:
+            messages = build_messages(text, self.HISTORY, express(affect))
+            systems.add(messages[0]["content"])
+            self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "user"])
+            self.assertEqual(messages[1:3], list(self.HISTORY))
+            last = messages[-1]["content"]
+            self.assertTrue(last.startswith(text + "\n<turn_guidance>\n"))
+            self.assertTrue(last.endswith("</turn_guidance>\n" + CLOSING))
+        self.assertEqual(len(systems), 1)
+        self.assertIn("自傷、傷人念頭", systems.pop())
+
+    def test_no_numbers_or_field_names(self) -> None:
+        for affect in self.STATES:
+            result = express(affect)
+            self.assertIsNone(re.search(r"[0-9０-９.%]", turn_thought(result)))
+            request = turn_request("嗨", result)
+            for word in (*FIELD_ORDER, "表達軸", "互動意願", "破防", "temperature"):
+                self.assertNotIn(word, request)
+                self.assertNotIn(word, ROLE_CARD + BOUNDARIES)
+
+    def test_narrative_has_no_orders(self) -> None:
+        self.assertTrue(150 <= len(ROLE_CARD) <= 250, len(ROLE_CARD))
+        self.assertIsNone(re.search(r"[<>#\n]", ROLE_CARD))
+        for text in (ROLE_CARD, *(turn_thought(express(affect)) for affect in self.STATES)):
+            for word in ("你是", "請", "必須", "禁止", "不得"):
+                self.assertNotIn(word, text)
+
+    def test_length_limit(self) -> None:
+        self.assertIn("每句 10～30 字（含標點）", BOUNDARIES)
+
+
+class LongScriptTests(unittest.TestCase):
+    """計畫 A.2：每輪模擬成功送出，只餵表中向量。第 20 句為使用者 2026-12-27 確認的新預期。"""
+
+    # 句號：（情緒卡，不分主副；破防；temperature）
+    C, S = CLEAR, STRONG
+    EXPECTED = {
+        **dict.fromkeys(range(1, 6), ({}, False, 0.80)),
+        **dict.fromkeys((6, 7), ({SHY: C, PLEASED: C}, False, None)),
+        8: ({SHY: S, PLEASED: S}, False, None),
+        **dict.fromkeys((15, 16, 17, 18), ({ANGRY: S, SAD: S}, True, 0.65)),
+        19: ({ANGRY: C, SAD: C}, False, 0.65),
+        20: ({ANGRY: C}, False, 0.65),
+        **dict.fromkeys(range(21, 30), ({}, False, 0.80)),
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        def given(index):
+            return deltas(LINES[index][3])
+        cls.sent = {n: result for n, *_, result in walk(given, 1.0, facts=False)}
+        cls.unsent = {n: result for n, *_, result in walk(given, 0.0, facts=False)}
+        cls.with_facts = {n: (raw, merged, result) for n, raw, merged, _, result in walk(given, 1.0)}
+
+    def test_cards_follow_the_plan(self) -> None:
+        self.assertEqual(len(self.sent), 29)
+        for number, (cards, breaking, temperature) in self.EXPECTED.items():
+            with self.subTest(number=number):
+                result = self.sent[number]
+                self.assertEqual((dict(result.cards), result.breaking), (cards, breaking))
+                if temperature is not None:
+                    self.assertEqual(result.temperature, temperature)
+
+    def test_teasing_leaves_no_negative_feeling(self) -> None:
+        self.assertEqual(set(dict(self.sent[9].cards)), {SHY, PLEASED})
+        self.assertFalse(self.sent[9].breaking)
+
+    def test_cold_lines_turn_into_sadness(self) -> None:
+        for number in (10, 11, 12, 13):
+            names = [name for name, _ in self.sent[number].cards]
+            self.assertIn(SAD, names)
+            self.assertNotIn(ANGRY, names)
+            self.assertEqual(self.sent[number].breaking, number == 13)
+            if number >= 11:
+                self.assertEqual((names[0], self.sent[number].temperature), (SAD, 0.65))
+
+    def test_first_attack_drops_the_guard(self) -> None:
+        self.assertEqual({name for name, _ in self.sent[14].cards}, {ANGRY, SAD})
+        self.assertTrue(self.sent[14].breaking)
+        self.assertEqual((self.sent[12].masking, self.sent[14].masking, self.sent[19].masking), (HIGH, LOW, HIGH))
+        self.assertEqual((self.sent[14].wants, self.sent[14].sentences), (LOW, (1, 2)))
+
+    def test_unsent_replies_keep_her_upset_longer(self) -> None:
+        self.assertEqual((self.sent[19].breaking, self.unsent[19].breaking), (False, True))
+        self.assertEqual((self.sent[21].cards, self.unsent[21].cards), ((), ((ANGRY, CLEAR),)))
+        self.assertEqual(self.unsent[22].cards, ())
+
+    def test_returning_after_a_night(self) -> None:
+        raw, merged, result = self.with_facts[28]
+        self.assertEqual(set(raw.values()), {0.0})
+        self.assertEqual((merged[PLEASED], merged[WANTS]), (1.0, 1.0))
+        self.assertEqual((result.cards, result.wants, self.sent[28].wants), ((), HIGH, MIDDLE))
+        self.assertTrue(all(raw == merged for n, (raw, merged, _) in self.with_facts.items() if n != 28))
 
 
 if __name__ == "__main__":

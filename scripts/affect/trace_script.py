@@ -1,4 +1,4 @@
-"""長劇本觸發總表：逐句列出變化量、六欄狀態、觸發的情緒卡、temperature 與句數。不呼叫 LLM。
+"""長劇本觸發總表：逐句列出變化量、六欄狀態、觸發的情緒卡、temperature、句數與完整念頭。不呼叫 LLM。
 
 在 repo 根目錄執行：
   .venv/Scripts/python.exe scripts/affect/trace_script.py            用本機六欄模型（H1）
@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 
 from long_script import FIELD_ORDER, LINES, deltas
 
+from agent.affect.cards import turn_thought
 from agent.affect.engine import AffectState, initial_state, merge_deltas, overflow, return_deltas, stimulate, vent
 from agent.affect.expression import Expression, express
 from agent.perception.rushia_appraisal import AppraisalUnavailable, score_text
@@ -23,13 +24,13 @@ LEVELS = {1: "明顯", 2: "強烈"}
 SIDES = {-1: "低", 0: "中", 1: "高"}
 
 
-def walk(appraise: Callable[[int], dict[str, float]], delivered: float,
+def walk(appraise: Callable[[int], dict[str, float]], delivered: float, facts: bool = True,
          ) -> Iterator[tuple[int, dict, dict, AffectState, Expression]]:
-    """（句號, 模型或指定的變化, 併入可觀測事實後的變化, 回覆前的狀態, 表達）；回覆在下一句之前送出。"""
+    """（句號, 模型或指定的變化, 併入可觀測事實後的變化, 回覆前的狀態, 表達）；回覆在下一句之前送出。facts=False 時不併入事實。"""
     state, levels = initial_state(0.0), None
     for index, (minute, *_) in enumerate(LINES):
         raw = appraise(index)
-        merged = merge_deltas(raw, return_deltas(minute * 60 - state.at))
+        merged = merge_deltas(raw, return_deltas(minute * 60 - state.at) if facts else {})
         state = stimulate(state, merged, minute * 60)
         result = express(state, levels)
         yield index + 1, raw, merged, state, result
@@ -64,6 +65,7 @@ def main() -> int:
             print(f"    狀態  {numbers(state.now).replace('+', ' ')}  溢出 {overflow(state):.2f}")
             print(f"    觸發  {describe(result)}｜嘴硬 {SIDES[result.masking]}｜意願 {SIDES[result.wants]}"
                   f"｜temperature {result.temperature:.2f}｜句數 {result.sentences[0]}～{result.sentences[1]}")
+            print(f"    念頭  {turn_thought(result)}")
     except AppraisalUnavailable as exc:
         print(f"無法使用六欄模型：{exc}\n模型交付前可改用 --given。", file=sys.stderr)
         return 1
