@@ -12,12 +12,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_voice_perception import (  # noqa: E402
-    ONE_TURN, SR, VALID_NORMAL_JUDGE, FakeRecognizer, FakeTurn, FakeVad, emotions, fake_emotion, finals, ones, pcm16,
+    ONE_TURN, SR, FakeRecognizer, FakeTurn, FakeVad, emotions, fake_emotion, finals, ones, pcm16,
 )
 
-from agent.config import AgentConfig  # noqa: E402
-from agent.nodes import judge  # noqa: E402
-from agent.perception import va_emotion, voice_session  # noqa: E402
+from agent.perception import voice_session  # noqa: E402
 from agent.perception.asr import StreamingSpeech  # noqa: E402
 from agent.perception.voice_session import VoiceSession  # noqa: E402
 
@@ -221,49 +219,6 @@ class EmotionQueueTests(VoiceCase):
         self.assertTrue(session.start_capture())
         self.finish_scoring()
         self.assertEqual(emotions(session.feed_pcm16(pcm16(0 * ones(160))) + session.poll_events()), [])
-
-
-class JudgeVaWaitTests(VoiceCase):
-    def setUp(self) -> None:
-        super().setUp()
-        executor = ThreadPoolExecutor(max_workers=1)
-        for name, value in (("_VA_EXECUTOR", executor), ("_VA_SLOT", threading.BoundedSemaphore(1))):
-            patcher = patch.object(judge, name, value, create=True)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.addCleanup(executor.shutdown)
-        self.addCleanup(self.scorer.release.set)
-
-    def run_turn(self, text: str, output: str = VALID_NORMAL_JUDGE) -> dict:
-        class Provider:
-            def generate_json(self, *args, **kwargs) -> str:
-                return output
-
-        with patch.object(judge, "get_provider", return_value=Provider()):
-            return self.without_waiting(lambda: judge.judge_input({"user_input": text}, AgentConfig()))
-
-    def test_slow_scoring_never_delays_the_turn_or_crosses_turns(self) -> None:
-        scored = []
-
-        def slow(text: str):
-            scored.append(text)
-            self.scorer.release.wait(SAFETY)
-            return 1.0, 1.0, f"sha-{text}"
-
-        with patch.object(va_emotion, "score_text", slow):
-            for output in (VALID_NORMAL_JUDGE, "not json"):
-                first = self.run_turn("第一句", output)
-                self.assertIsNone(first["va_valence"])
-                self.assertIn("尚未完成", first["va_error"])
-            for i in range(20):
-                self.assertIsNone(self.run_turn(f"積壓{i}")["va_valence"])
-            self.assertEqual(judge._VA_EXECUTOR._work_queue.qsize(), 0)
-            self.scorer.release.set()
-            judge._VA_EXECUTOR.submit(int).result(SAFETY)
-            # 只有第一句真的評過分，其餘都略過；遲到的結果沒有跑到後面的輪次。
-            self.assertEqual(scored, ["第一句"])
-            later = self.run_turn("之後一句")
-            self.assertNotEqual(later["va_model_sha"], "sha-第一句")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@
 |---|---|---|---|
 | 等網路或事件 | LLM 串流、TTS、WebSocket、沉默到期 | `asyncio` | 任何一段卡住，整個事件迴圈都停 |
 | 會阻塞的同步套件 | `urllib`、讀寫檔案 | `asyncio.to_thread` | 執行緒無法強制取消（S6） |
-| 本機模型推論 | ASR、Smart Turn、VA、語音情緒 | 專用 `ThreadPoolExecutor(max_workers=N)` | 不同模型分開放，避免互相排隊 |
+| 本機模型推論 | ASR、Smart Turn、六欄情緒、語音情緒 | 專用 `ThreadPoolExecutor(max_workers=N)` | 不同模型分開放，避免互相排隊 |
 | 純 Python 重運算 | 目前沒有 | `ProcessPoolExecutor` | 受 GIL 限制，放執行緒不會變快 |
 | 狀態計算 | 情緒、生命週期 | 一般同步函式 | 不碰網路、檔案、計時器 |
 

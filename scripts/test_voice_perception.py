@@ -5,7 +5,6 @@ import threading
 import unittest
 from concurrent.futures import wait
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
@@ -14,12 +13,8 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from agent.config import AgentConfig
-from agent.nodes import judge
-from agent.nodes.judge import judge_input
-from agent.perception import speech_emotion, va_emotion
+from agent.perception import speech_emotion
 from agent.perception.asr import StreamingSpeech
-from agent.perception.va_emotion import EmotionUnavailable
 from agent.perception.voice_session import VoiceSession
 
 SR = 16000
@@ -366,102 +361,6 @@ class SpeechEmotionSessionTests(unittest.TestCase):
         self.assertEqual(len(finals(events)), 1)
         self.assertEqual(emotions(events), [])
         self.assertEqual(events[-1]["type"], "capture_stopped")
-
-
-VALID_NORMAL_JUDGE = """{
-  "category": "normal",
-  "event_type": "question",
-  "intensity": 0.3,
-  "risk": 0.0,
-  "relationship_signal": "neutral",
-  "ambiguous": false,
-  "sarcasm_possible": false,
-  "requires_action": false,
-  "target": "assistant",
-  "state_delta_suggestion": {}
-}"""
-# turn_deadline 是每次呼叫的時刻，兩次本來就不同，不屬於判斷結果。
-VA_KEYS = {"va_valence", "va_arousal", "va_model_sha", "va_error", "turn_deadline"}
-
-
-class _SequenceProvider:
-    def __init__(self, outputs: list[str]) -> None:
-        self.outputs = outputs
-        self.calls = 0
-
-    def generate_json(self, *args, **kwargs) -> str:
-        result = self.outputs[self.calls]
-        self.calls += 1
-        return result
-
-
-def _run_judge(outputs: list[str], scorer) -> dict:
-    start_va = judge._start_va
-
-    def scored_before_judge_returns(text: str):
-        future = start_va(text)
-        wait([future], timeout=5)
-        with judge._VA_SLOT:  # 名額在結果出來之後才歸還；等到歸還，下一次呼叫才不會被略過
-            pass
-        return future
-
-    # VA 不等人，沒算完就略過；這裡固定讓它先算完，才能比對分數。
-    with patch.object(judge, "_start_va", scored_before_judge_returns), \
-            patch("agent.nodes.judge.get_provider", return_value=_SequenceProvider(outputs)), \
-            patch.object(va_emotion, "score_text", scorer):
-        return judge_input({"user_input": "我今天被老闆罵了，好難過"}, AgentConfig())
-
-
-def _fake_score(text: str) -> tuple[float, float, str]:
-    return 2.25, 6.5, "fakesha00000"
-
-
-def _broken_score(text: str) -> tuple[float, float, str]:
-    raise EmotionUnavailable("缺少本機情緒模型檔：X:/fake.onnx")
-
-
-class JudgeVaEntryTests(unittest.TestCase):
-    PATHS = {"llm": [VALID_NORMAL_JUDGE], "rule_fallback": ["not json", "still not json"]}
-
-    def test_both_judge_paths_carry_va_fields(self) -> None:
-        for name, outputs in self.PATHS.items():
-            with self.subTest(path=name):
-                result = _run_judge(outputs, _fake_score)
-                self.assertEqual(result["judge_source"], "llm" if name == "llm" else "rule")
-                self.assertEqual(result["va_valence"], 2.25)
-                self.assertEqual(result["va_arousal"], 6.5)
-                self.assertEqual(result["va_model_sha"], "fakesha00000")
-                self.assertEqual(result["va_error"], "")
-
-    def test_scorer_failure_keeps_the_turn_and_changes_nothing_else(self) -> None:
-        for name, outputs in self.PATHS.items():
-            with self.subTest(path=name):
-                ok = _run_judge(outputs, _fake_score)
-                failed = _run_judge(outputs, _broken_score)
-                self.assertIsNone(failed["va_valence"])
-                self.assertIsNone(failed["va_arousal"])
-                self.assertEqual(failed["va_model_sha"], "")
-                self.assertIn("X:/fake.onnx", failed["va_error"])
-                strip = lambda d: {k: v for k, v in d.items() if k not in VA_KEYS}  # noqa: E731
-                self.assertEqual(strip(failed), strip(ok))
-
-    def test_va_scores_do_not_change_judge_output(self) -> None:
-        def other_score(text: str) -> tuple[float, float, str]:
-            return 8.75, 1.5, "fakesha11111"
-
-        for name, outputs in self.PATHS.items():
-            with self.subTest(path=name):
-                a, b = _run_judge(outputs, _fake_score), _run_judge(outputs, other_score)
-                self.assertEqual({k: v for k, v in a.items() if k not in VA_KEYS},
-                                 {k: v for k, v in b.items() if k not in VA_KEYS})
-
-
-@unittest.skipUnless((va_emotion.MODEL_DIR / va_emotion.ONNX_FILE).is_file(), "本機沒有 VA 模型檔")
-class RealScorerTests(unittest.TestCase):
-    def test_real_model_scores_within_range(self) -> None:
-        valence, arousal, sha = va_emotion.score_text("我今天被老闆罵了，好難過")
-        self.assertEqual(sha, "5858bf5a1a33")
-        self.assertTrue(1.0 <= valence <= 9.0 and 1.0 <= arousal <= 9.0)
 
 
 @unittest.skipUnless((speech_emotion.MODEL_DIR / speech_emotion.ONNX_FILE).is_file(), "本機沒有語音情緒模型檔")

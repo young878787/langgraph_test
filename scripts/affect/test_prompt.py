@@ -12,6 +12,7 @@ from agent.affect.cards import BOUNDARIES, CLOSING, ROLE_CARD, build_messages, t
 from agent.affect.engine import AffectState, initial_state
 from agent.affect.expression import CLEAR, HIGH, LOW, MIDDLE, STRONG, express
 from agent.affect.params import FIELDS
+from agent.affect.performance import performance
 
 ANGRY, SAD, SHY, PLEASED = "genuinely_angry", "sad_or_hurt", "shy", "pleased"
 MASKING, WANTS = "masking_positive_feeling", "wants_continue_interaction"
@@ -253,6 +254,28 @@ class LongScriptTests(unittest.TestCase):
         self.assertEqual((merged[PLEASED], merged[WANTS]), (1.0, 1.0))
         self.assertEqual((result.cards, result.wants, self.sent[28].wants), ((), HIGH, MIDDLE))
         self.assertTrue(all(raw == merged for n, (raw, merged, _) in self.with_facts.items() if n != 28))
+
+
+class PerformanceTests(unittest.TestCase):
+    """Live2D 與 TTS 跟念頭讀同一份六欄，主情緒必須一致（契約 C1）。"""
+
+    def test_face_and_voice_follow_the_main_emotion(self) -> None:
+        expected = {
+            None: ("neutral", 0.8, (1.0, 1.0, 1.0)),
+            SHY: ("shy", 0.4, (1.0, 1.0, 1.0)),
+            PLEASED: ("happy", 0.8, (1.0, 1.1, 1.0)),
+            ANGRY: ("angry", 0.8, (1.2, 1.0, 1.0)),
+            SAD: ("sad", 0.4, (0.8, 1.0, 0.8)),
+        }
+        for name, (face, eyes, voice) in expected.items():
+            with self.subTest(name=name):
+                now = state(**({name: 0.7} if name else {}))
+                result = performance(now, express(now))
+                live2d, tts = result["live2d"], result["tts"]
+                self.assertEqual((live2d["expression"], live2d["eye_contact"]), (face, eyes))
+                self.assertAlmostEqual(live2d["intensity"], 0.7 if name else 0.0)
+                self.assertAlmostEqual(live2d["blush_level"], 0.7 if name == SHY else 0.0)
+                self.assertEqual((tts["speed"], tts["pitch"], tts["volume"]), voice)
 
 
 if __name__ == "__main__":

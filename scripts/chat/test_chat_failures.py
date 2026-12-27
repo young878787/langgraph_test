@@ -1,4 +1,4 @@
-"""P1：LLM 失敗時不輸出錯誤台詞、不寫假歷史、重試計入同一總時限；非法設定在送出前擋下。"""
+"""LLM 失敗時不輸出錯誤台詞、不寫假歷史、重試計入同一時限；非法設定在送出前擋下。"""
 from __future__ import annotations
 
 import http.client
@@ -9,14 +9,13 @@ from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from support import JUDGE_JSON, REPLY, VLLM_ENV, FakeClock, FakeHttp, FakeResponse, history, isolated
+from support import ATTACK, REPLY, VLLM_ENV, FakeAppraiser, FakeClock, FakeHttp, FakeResponse, history, isolated, sse
 
 import main
+from agent.affect.engine import overflow
 from agent.config import AgentConfig
 from agent.graph import build_graph, new_state
-from agent.llm import providers
-from agent.llm.providers import GoogleAIStudioProvider, MockProvider, VllmProvider, get_provider
-from agent.nodes.writeback import writeback
+from agent.llm.providers import GoogleAIStudioProvider, MockProvider, ProviderError, get_provider
 
 FAILURES = {
     "空內容": "",
@@ -24,12 +23,15 @@ FAILURES = {
     "逾時": TimeoutError("timed out"),
     "斷線": urllib.error.URLError("connection refused"),
     "讀到一半斷線": http.client.IncompleteRead(b""),
+    "沒有結尾就斷線": sse(done=False),
+    "不是 JSON": b"data: <html>\n\n",
+    "伺服器錯誤事件": b'data: {"error": {"message": "engine dead"}}\n\n',
 }
+MESSAGES = [{"role": "system", "content": "系統"}, {"role": "user", "content": "你好"}]
 
 
-def run_turn(state: dict, text: str = "你好") -> dict:
-    state["user_input"] = text
-    return build_graph(AgentConfig()).invoke(state)
+def run_turn(state: dict, text: str = "你好", emit=None) -> dict:
+    return build_graph(AgentConfig(), emit).invoke({**state, "user_input": text})
 
 
 class FailedReplyTests(unittest.TestCase):
@@ -37,17 +39,16 @@ class FailedReplyTests(unittest.TestCase):
         for name, failure in FAILURES.items():
             for turns in (0, 9):
                 with self.subTest(failure=name, turns=turns):
-                    http_ = FakeHttp(reply=failure, judge=failure)
+                    http_, shown = FakeHttp(reply=failure), []
                     with isolated(http_):
                         state = new_state(AgentConfig())
                         state["conversation_history"] = history(turns)
-                        state = run_turn(state)
-                    self.assertEqual(state["response"], "")
+                        state = run_turn(state, emit=shown.append)
+                    self.assertEqual((state["response"], shown, state["response_outcome"]), ("", [], "failed"))
+                    self.assertTrue(state["response_error"])
                     self.assertEqual(state["conversation_history"], history(turns))
-                    self.assertFalse(state["fallback_used"])
-                    # 每個用途最多 3 次嘗試，judge 失敗不再整組重來；有文字但不是 JSON 才會再問一次。摘要完全不呼叫。
-                    judge = 2 if name == "只有思考內容" else 3
-                    self.assertEqual((http_.count("judge"), http_.count("reply"), http_.count("summary")), (judge, 3, 0))
+                    # 逾時與伺服器明講的錯誤不重試，其餘只重試一次。
+                    self.assertEqual(len(http_.payloads), 1 if name in ("逾時", "伺服器錯誤事件") else 2)
 
     def test_next_turn_after_a_failure_is_normal(self) -> None:
         http_ = FakeHttp(reply="")
@@ -57,75 +58,108 @@ class FailedReplyTests(unittest.TestCase):
             state = run_turn(state, "第二句")
         self.assertEqual(state["conversation_history"],
                          [{"role": "user", "content": "第二句"}, {"role": "assistant", "content": REPLY}])
-        self.assertEqual(len(http_.replies()[-1]["messages"]), 2)
+        self.assertEqual(len(http_.payloads[-1]["messages"]), 2)
 
-    def test_failure_outcome_and_attempts_are_recorded(self) -> None:
-        http_ = FakeHttp(reply=TimeoutError("timed out"))
+    def test_empty_reply_is_retried_once(self) -> None:
+        http_ = FakeHttp(reply=["", REPLY])
         with isolated(http_):
             state = run_turn(new_state(AgentConfig()))
-            self.assertEqual(state["response_outcome"], "failed")
-            self.assertIn("timed out", state["response_error"])
-            self.assertEqual(state["llm_calls"], {"judge": {"calls": 1, "attempts": 1},
-                                                  "response": {"calls": 1, "attempts": 3}})
-            http_.reply = REPLY
-            state = run_turn(state)
-        self.assertEqual((state["response_outcome"], state["response_error"]), ("ok", ""))
-        self.assertEqual(state["llm_calls"]["response"], {"calls": 1, "attempts": 1})
+        self.assertEqual((state["response"], state["response_outcome"], state["response_error"], state["llm_attempts"]),
+                         (REPLY, "ok", "", 2))
 
-    def test_unsent_turn_does_not_count_as_an_outburst(self) -> None:
-        state = {"action_stance": "emotion_burst", "trigger_counters": {"笨蛋": 3}, "stance_history": ["deadpan"],
-                 "user_input": "你好", "response": "", "memory_enabled": True, "conversation_history": history(1),
-                 "last_task_status": {"outcome": "rejected"}, "category": "task_request"}
-        with isolated():
-            after = {**state, **writeback(state, AgentConfig())}
-        for key in ("trigger_counters", "stance_history", "conversation_history", "last_task_status"):
-            self.assertEqual(after[key], state[key], key)
+    def test_only_temporary_http_errors_are_retried(self) -> None:
+        for code, requests in ((400, 1), (401, 1), (404, 1), (429, 2), (500, 2), (503, 2)):
+            with self.subTest(code=code):
+                def fail(payload, timeout, code=code):
+                    return urllib.error.HTTPError("http://fake.invalid", code, "x", {}, io.BytesIO(b"details"))
+                http_ = FakeHttp(reply=fail)
+                with isolated(http_):
+                    state = run_turn(new_state(AgentConfig()))
+                self.assertEqual((len(http_.payloads), state["response"]), (requests, ""))
+                self.assertIn(f"HTTP {code}: details", state["response_error"])
+
+
+class VentTests(unittest.TestCase):
+    """說出口才會緩和（契約 C10、C18）。"""
+
+    def after_attacks(self, reply) -> tuple[dict, dict]:
+        """連兩句最重的攻擊；回傳 (第二句聽完、回覆之前, 第二句整輪之後) 的狀態。"""
+        seen = {}
+        with isolated(FakeHttp(reply=["", "", *([reply] * 2)]), appraiser=FakeAppraiser({"滾": ATTACK})):
+            graph = build_graph(AgentConfig(), clock=lambda: 0.0)
+            state = graph.invoke({**new_state(AgentConfig(), now=0.0), "user_input": "滾"})
+            for step in graph.stream({**state, "user_input": "滾"}, stream_mode="updates"):
+                seen.update(step)
+        return seen["appraise"]["affect"], seen["writeback"].get("affect", seen["appraise"]["affect"])
+
+    def test_nothing_sent_means_no_relief(self) -> None:
+        before, after = self.after_attacks("")
+        self.assertGreater(overflow(before), 0)
+        self.assertEqual(after, before)
+
+    def test_relief_follows_how_much_was_said(self) -> None:
+        def anger(reply) -> float:
+            before, after = self.after_attacks(reply)
+            return before.now["genuinely_angry"] - after.now["genuinely_angry"]
+
+        full = anger("你夠了沒。我很生氣。")
+        # 這時她最少說 1 句：講完一句才斷線算說完，連一句都沒講完不算。
+        one, none = (anger(sse(text, done=False)) for text in ("你夠了沒。我", "你夠了"))
+        self.assertGreater(full, 0.05)
+        self.assertEqual((one, none), (full, 0.0))
 
 
 class DeadlineTests(unittest.TestCase):
-    def test_retries_share_one_turn_deadline(self) -> None:
+    def test_silence_is_given_up_at_the_first_text_limit(self) -> None:
         clock = FakeClock()
 
         def hang(payload, timeout):
             clock.now += timeout
             return TimeoutError("timed out")
 
-        with isolated(FakeHttp(reply=hang, judge=hang), clock=clock):
-            config, start = AgentConfig(), clock.now
-            state = run_turn(new_state(config))
-        self.assertEqual(state["response"], "")
-        self.assertLessEqual(clock.now - start, 30.0)
-
-    def test_slow_judge_leaves_time_for_the_reply(self) -> None:
-        clock = FakeClock()
-
-        def hang(payload, timeout):
-            clock.now += timeout
-            return TimeoutError("timed out")
-
-        http_ = FakeHttp(judge=hang)
+        http_ = FakeHttp(reply=hang)
         with isolated(http_, clock=clock):
             start = clock.now
             state = run_turn(new_state(AgentConfig()))
-        self.assertEqual((state["judge_source"], state["response"]), ("rule", REPLY))
-        self.assertLessEqual(clock.now - start, 10.0)
+        self.assertEqual((state["response"], len(http_.payloads)), ("", 1))
+        self.assertAlmostEqual(clock.now - start, 2.5)
 
-    def test_dripping_body_is_cut_at_the_deadline(self) -> None:
-        clock = FakeClock()
+    def test_retry_shares_the_same_limit(self) -> None:
+        clock, timeouts = FakeClock(), []
 
-        class Dripping(FakeResponse):
-            def _drip(self, *args):
-                clock.now += 5
-                return b" "
+        def slow_failure(payload, timeout):
+            timeouts.append(timeout)
+            clock.now += min(2, timeout)
+            return ConnectionError("reset")
 
-            read = read1 = _drip
-
-        with isolated(FakeHttp(reply=lambda payload, timeout: Dripping()), clock=clock):
+        with isolated(FakeHttp(reply=slow_failure), clock=clock):
             start = clock.now
-            provider = get_provider(AgentConfig(), deadline=start + 30)
-            with self.assertRaises(providers.ProviderError):
-                provider.generate("系統", "你好", 0.8, 50)
-        self.assertLessEqual(clock.now - start, 35.0)
+            run_turn(new_state(AgentConfig()))
+        self.assertEqual(timeouts, [2.5, 0.5])
+        self.assertAlmostEqual(clock.now - start, 2.5)
+
+    def dripping(self, clock: FakeClock, first: bytes, seconds: float) -> dict:
+        class Dripping(FakeResponse):
+            def read1(self, size=-1):
+                clock.now += seconds
+                return super().read1(size) or b": keep-alive\n"
+
+        with isolated(FakeHttp(reply=lambda payload, timeout: Dripping(first)), clock=clock):
+            return run_turn(new_state(AgentConfig()))
+
+    def test_keep_alives_do_not_count_as_text(self) -> None:
+        clock = FakeClock()
+        start = clock.now
+        state = self.dripping(clock, sse(done=False), 0.5)
+        self.assertEqual(state["response"], "")
+        self.assertLessEqual(clock.now - start, 3.0)
+
+    def test_reply_that_never_ends_is_cut_at_the_turn_limit(self) -> None:
+        clock = FakeClock()
+        start = clock.now
+        state = self.dripping(clock, sse("哼，前半句", done=False), 2)
+        self.assertEqual((state["response"], state["response_outcome"]), ("哼，前半句", "partial"))
+        self.assertLessEqual(clock.now - start, 32.0)
 
 
 class SettingsTests(unittest.TestCase):
@@ -150,11 +184,13 @@ class SettingsTests(unittest.TestCase):
         missing = {key: value for key, value in VLLM_ENV.items() if key != "AI_MODEL"}
         self.assertEqual(self.provider(missing).model, "BIRC-LLM")
 
-    def test_valid_model_reaches_the_request(self) -> None:
+    def test_request_carries_the_configured_model_and_the_mood(self) -> None:
         http_ = FakeHttp()
-        with isolated(http_):
-            run_turn(new_state(AgentConfig()))
-        self.assertEqual({payload["model"] for payload in http_.payloads}, {"fake-model"})
+        with isolated(http_, appraiser=FakeAppraiser({"滾": ATTACK})):
+            state = run_turn(new_state(AgentConfig()), "滾")
+        (payload,) = http_.payloads
+        self.assertEqual((payload["model"], payload["stream"], payload["temperature"]), ("fake-model", True, 0.65))
+        self.assertIn(state["thought"], payload["messages"][-1]["content"])
 
     def test_bad_settings_stop_the_cli_before_the_menu(self) -> None:
         for env in ({"LLM_BACKEND": "openrouter"}, {**VLLM_ENV, "AI_MODEL": ""}):
@@ -171,73 +207,39 @@ class SettingsTests(unittest.TestCase):
 class GoogleProviderTests(unittest.TestCase):
     """google-genai 用替身 client；不驗證真實服務。"""
 
-    def provider(self, generate, stream=None) -> GoogleAIStudioProvider:
+    def listen(self, stream, finish_by: float = 1030.0) -> list[str]:
         provider = GoogleAIStudioProvider.__new__(GoogleAIStudioProvider)
         provider.model = "fake-gemini"
-        provider.client = SimpleNamespace(models=SimpleNamespace(
-            generate_content=generate, generate_content_stream=stream))
-        return provider
-
-    def test_failures_raise_instead_of_returning_text(self) -> None:
-        def boom(**kwargs):
-            raise ConnectionError("network down")
-
-        empty = lambda **kwargs: SimpleNamespace(text=None, candidates=None)  # noqa: E731
-        for generate in (boom, empty):
-            for method, args in (("generate", ()), ("generate_json", ()), ("generate_with_history", (history(1),))):
-                with self.subTest(method=method, kind=generate.__name__), isolated():
-                    provider = self.provider(generate)
-                    with self.assertRaises(providers.ProviderError):
-                        getattr(provider, method)("系統", "你好", 0.8, *args)
-                    self.assertEqual(provider.attempts, 3)
+        provider.client = SimpleNamespace(models=SimpleNamespace(generate_content_stream=stream))
+        self.got = []
+        for chunk in provider.stream(MESSAGES, 0.8, 200, finish_by, finish_by):
+            self.got.append(chunk)
+        return self.got
 
     def test_stream_errors_raise_and_never_become_text(self) -> None:
-        def broken(parts):
-            def stream(**kwargs):
+        for parts in ([], ["前半句"]):
+            def broken(parts=parts, **kwargs):
                 for part in parts:
                     yield SimpleNamespace(text=part)
                 raise ConnectionError("network down")
-            return stream
-
-        for parts in ([], ["前半句"]):
             with self.subTest(parts=parts), isolated():
-                got = []
-                with self.assertRaises(providers.ProviderError):
-                    for chunk in self.provider(None, broken(parts)).generate_stream("系統", "你好", 0.8):
-                        got.append(chunk)
-                self.assertEqual(got, parts)
+                with self.assertRaises(ProviderError) as caught:
+                    self.listen(broken)
+                self.assertTrue(caught.exception.retryable)
+                self.assertEqual(self.got, parts)
 
-    def test_empty_stream_raises(self) -> None:
-        with isolated(), self.assertRaises(providers.ProviderError):
-            list(self.provider(None, lambda **kwargs: iter([SimpleNamespace(text=None)])).generate_stream("系統", "你好", 0.8))
+    def test_request_uses_the_time_left_and_the_system_prompt(self) -> None:
+        seen = []
 
-    def test_request_timeout_is_the_time_left(self) -> None:
-        clock, seen = FakeClock(), []
+        def stream(**kwargs):
+            seen.append(kwargs)
+            return iter([SimpleNamespace(text=None), SimpleNamespace(text="好")])
 
-        def slow(**kwargs):
-            seen.append(kwargs["config"].http_options.timeout)
-            clock.now += 20
-            raise TimeoutError("timed out")
-
-        with isolated(clock=clock):
-            provider = self.provider(slow)
-            provider.deadline = clock.now + 30
-            with self.assertRaises(providers.ProviderError):
-                provider.generate("系統", "你好", 0.8)
-        self.assertEqual(seen, [30000, 9000])
-
-
-class ParsedReplyTests(unittest.TestCase):
-    def test_fake_http_defaults_are_a_normal_turn(self) -> None:
-        with isolated(FakeHttp(judge=JUDGE_JSON)):
-            state = run_turn(new_state(AgentConfig()))
-        self.assertEqual((state["judge_source"], state["response"]), ("llm", REPLY))
-
-    def test_vllm_error_text_is_never_returned(self) -> None:
-        with isolated(FakeHttp(reply="")):
-            provider = VllmProvider("http://fake.invalid", "", "fake-model")
-            with self.assertRaises(providers.ProviderError):
-                provider.generate("系統", "你好", 0.8, 50)
+        with isolated():
+            self.assertEqual(self.listen(stream), ["好"])
+        (request,) = seen
+        self.assertEqual((request["config"].http_options.timeout, request["config"].system_instruction), (30000, "系統"))
+        self.assertEqual([(c.role, c.parts[0].text) for c in request["contents"]], [("user", "你好")])
 
 
 if __name__ == "__main__":

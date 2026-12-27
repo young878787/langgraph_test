@@ -15,13 +15,8 @@ from long_script import FIELD_ORDER, LINES, deltas
 
 from agent.affect.cards import turn_thought
 from agent.affect.engine import AffectState, initial_state, merge_deltas, overflow, return_deltas, stimulate, vent
-from agent.affect.expression import Expression, express
+from agent.affect.expression import LABELS, Expression, describe, express
 from agent.perception.rushia_appraisal import AppraisalUnavailable, score_text
-
-SHORT = ("害羞", "開心", "生氣", "難過", "表達軸", "意願")
-NAMES = dict(zip(FIELD_ORDER, SHORT, strict=True))
-LEVELS = {1: "明顯", 2: "強烈"}
-SIDES = {-1: "低", 0: "中", 1: "高"}
 
 
 def walk(appraise: Callable[[int], dict[str, float]], delivered: float, facts: bool = True,
@@ -37,13 +32,8 @@ def walk(appraise: Callable[[int], dict[str, float]], delivered: float, facts: b
         state, levels = vent(state, delivered), result.levels
 
 
-def describe(result: Expression) -> str:
-    cards = ("＋" if result.side_by_side else "、").join(f"{NAMES[name]}（{LEVELS[level]}）" for name, level in result.cards)
-    return (cards or "平靜") + ("，破防" if result.breaking else "")
-
-
 def numbers(values: dict[str, float]) -> str:
-    return "  ".join(f"{NAMES[name]} {values[name]:+.2f}" for name in FIELD_ORDER)
+    return "  ".join(f"{LABELS[name]} {values[name]:+.2f}" for name in FIELD_ORDER)
 
 
 def main() -> int:
@@ -63,8 +53,7 @@ def main() -> int:
             if merged != raw:
                 print(f"    併入  {numbers(merged)}（隔很久才回來）")
             print(f"    狀態  {numbers(state.now).replace('+', ' ')}  溢出 {overflow(state):.2f}")
-            print(f"    觸發  {describe(result)}｜嘴硬 {SIDES[result.masking]}｜意願 {SIDES[result.wants]}"
-                  f"｜temperature {result.temperature:.2f}｜句數 {result.sentences[0]}～{result.sentences[1]}")
+            print(f"    觸發  {describe(result)}｜temperature {result.temperature:.2f}｜句數 {result.sentences[0]}～{result.sentences[1]}")
             print(f"    念頭  {turn_thought(result)}")
     except AppraisalUnavailable as exc:
         print(f"無法使用六欄模型：{exc}\n模型交付前可改用 --given。", file=sys.stderr)

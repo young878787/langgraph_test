@@ -11,24 +11,6 @@ the model meant to return.
 """
 
 
-def smart_truncate(text: str, max_tokens: int) -> str:
-    """Truncate at a sentence or pause boundary when one is available."""
-    if not text or len(text) <= max_tokens:
-        return text
-
-    sentence_end = re.compile(r"[。！？!?…~～]+")
-    for match in reversed(list(sentence_end.finditer(text))):
-        if match.end() <= max_tokens:
-            return text[: match.end()].rstrip()
-
-    pause = re.compile(r"[，,、；;：:）\)】」』》〉]")
-    for match in reversed(list(pause.finditer(text))):
-        if match.end() <= max_tokens:
-            return text[: match.end()].rstrip()
-
-    return text[:max_tokens].rstrip()
-
-
 _JSON_RESPONSE_KEYS = ("final_answer", "response", "answer", "content", "text", "line")
 _METADATA_LINE = re.compile(
     r"^\s*(?:[-*]\s*)?(?:"
@@ -65,13 +47,8 @@ def _unwrap_known_json(text: str) -> str | None:
     return candidate.strip()
 
 
-def clean_response(raw_response: str, state: dict | None = None) -> str:
-    """Remove structural model metadata while conservatively preserving text.
-
-    ``state`` remains accepted for API compatibility, but response cleaning is
-    deliberately independent of persona/routing state.
-    """
-    del state
+def clean_response(raw_response: str) -> str:
+    """Remove structural model metadata while conservatively preserving text."""
     if not raw_response:
         return ""
 
@@ -122,7 +99,3 @@ def streamable_text(raw: str, finished: bool = False) -> str:
 def may_be_wrapped(text: str) -> bool:
     """開頭像 JSON、程式碼框或英文草稿標記，要等整段收完才能清理，不能邊收邊顯示。"""
     return bool(_WRAPPER_START.match(text))
-
-
-def is_valid_response(response: str, min_length: int = 5) -> bool:
-    return bool(response and len(response.strip()) >= min_length)

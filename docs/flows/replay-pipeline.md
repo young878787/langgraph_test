@@ -1,33 +1,23 @@
-# 決策管線重播（replay_pipeline）
+# 重播（replay_pipeline）
 
 類別：流程檔。入口是 `python scripts/replay_pipeline.py`，箭頭＝執行順序。
-用途：不經 LangGraph、預設不產生回覆，逐輪重跑 judge → emotion → stance → tone，輸出決策表以便比對路由。對應的圖路徑見 [turn-pipeline.md](turn-pipeline.md)。
+用途：把一串台詞送進正式的圖（[turn-pipeline.md](turn-pipeline.md)），逐句列出情緒、念頭、回覆與首字時間；不讀寫 `data/` 的存檔。
 
-## J. 一輪重播
+## J. 一段重播
 
-階段：同步；預設 `--with-response` 關閉，只有 `judge.judge_input` 在非 mock 後端時會打外部 LLM。
-參數：`--scenario`（`continuous`、`simple`、`architecture`、`keyword-dependency`）、`--text`（可重複）、`--limit`、`--seed`（預設 7）、`--verbose`、`--with-response`。
+階段：同步；預設用 mock 後端，加 `--with-response` 才用 `.env` 的後端打外部 LLM。六欄模型一律是真的。
+參數：`--scenario`（`continuous`、`simple`、`long`、`crisis`）、`--text`（可重複）、`--limit`、`--repeat`、`--with-response`、`--verbose`（加印念頭）。
 
 ```mermaid
 flowchart TD
-    Start["replay_pipeline._run_turn"] --> Judge["judge.judge_input<br/>結果 state.update"]
-    Judge --> Gate{"emotion.should_apply_emotion_event"}
-    Gate -- "True" --> Emotion["emotion.update_emotion"]
-    Gate -- "False" --> Tick["emotion.tick_emotion"]
-    Emotion --> Stance["defect.decide_defect_strategy"]
-    Tick --> Stance
-    Stance --> Tone["tone.build_tone_strategy"]
-    Tone --> Resp{"--with-response"}
-    Resp -- "是" --> Gen[["response.generate_response"]]
-    Resp -- "否" --> Fb["validators.fallback_response<br/>固定台詞，不打 LLM"]
-    Gen --> Wb
-    Fb --> Wb["replay_pipeline._minimal_writeback"]
-    Wb --> Row["✅ 組成決策表一列<br/>--verbose 加印 appraisal、diff、projection"]
+    Start["replay_pipeline.sessions<br/>每段：起始六欄、前一輪對話、帶時間的台詞"] --> State["graph.new_state<br/>套上起始六欄與對話"]
+    State --> Turn["graph.invoke<br/>與 main.py 同一張圖，clock 用模擬時間"]
+    Turn --> Row["印出情緒、回覆、首字時間"]
+    Row --> More{"還有台詞"}
+    More -- "是" --> Turn
+    More -- "否" --> Sum["✅ --with-response 時印出結果統計與首字中位、P95、最大"]
 ```
 
-與圖路徑的差異：
-
-- 圖由本腳本手動串接，沒有 `graph.build_graph`；`EmotionGate` 的判斷與 turn-pipeline A 相同。
-- `replay_pipeline._minimal_writeback` 只更新 `turn_count`、`conversation_history`（保留最後 40 則）、`stance_history`、`response_flow_history`、`last_task_status`；**不做** `trigger_counters`、`history_summary`、`performance_output`。
-- 因此重播的 `last_task_status`（供 fake_praise 判斷）有更新，但 `history_summary` 不會出現在 prompt，與真實管線的後期輪次不完全等價。
-- 以 `--seed` 呼叫 `random.seed`，使 `defect._weighted_pick`、`tone_flow._weighted_pick` 可重現。
+- `long` 用 `scripts/affect/long_script.py` 的時間軸；`continuous`、`simple` 每句間隔 `replay_pipeline.GAP_SECONDS`（25 秒，模擬）。
+- `crisis`：平靜、開心、生氣三種起始心情 × 同一組危機語句，每句各自從頭開始，供契約 A1 逐則確認。
+- 沒有取得回覆的輪次以無限大計入首字統計，不會被排除。

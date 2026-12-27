@@ -1,4 +1,4 @@
-"""聊天測試共用：停用 .env、日誌導向暫存、假 HTTP、假時鐘、假 VA。不發出任何外部請求。"""
+"""聊天測試共用：停用 .env、日誌與存檔導向暫存、假 SSE、假時鐘、假六欄推論。不發出任何外部請求。"""
 from __future__ import annotations
 
 import io
@@ -18,18 +18,21 @@ for path in (ROOT, ROOT / "src"):
 with patch("dotenv.load_dotenv", lambda *args, **kwargs: False):
     import agent.config  # noqa: F401  模組載入時會讀 .env，測試不得受本機設定影響
 
-from agent import history_store, logger
-from agent.perception import va_emotion
+from agent import affect_store, history_store, logger
+from agent.perception import rushia_appraisal
+from agent.perception.rushia_appraisal import Appraisal
 
 VLLM_ENV = {"LLM_BACKEND": "vllm", "AI_API_URL": "http://fake.invalid", "AI_API_KEY": "", "AI_MODEL": "fake-model"}
-SETTING_NAMES = {*VLLM_ENV, "GOOGLE_API_KEY", "GOOGLE_MODEL", "RANDOM_SEED",
-                 "VERBOSE_TEMPERATURE", "SHORT_MAX_TOKENS", "MEDIUM_MAX_TOKENS", "LONG_MAX_TOKENS", "REASONING_MODEL"}
-JUDGE_JSON = json.dumps({
-    "category": "normal", "event_type": "question", "intensity": 0.3, "risk": 0.0, "relationship_signal": "neutral",
-    "ambiguous": False, "sarcasm_possible": False, "requires_action": False, "target": "assistant",
-    "state_delta_suggestion": {},
-})
-REPLY = "哼，我有在聽啦，你繼續說，我才不是特別想知道後來怎樣。"  # 夠長，任何 response_length 都通過最短長度檢查
+SETTING_NAMES = {*VLLM_ENV, "GOOGLE_API_KEY", "GOOGLE_MODEL"}
+REPLY = "哼，我有在聽啦，你繼續說，我才不是特別想知道後來怎樣。"
+ATTACK = {"pleased": -2.0, "genuinely_angry": 3.0, "sad_or_hurt": 3.0, "wants_continue_interaction": -2.0}
+
+
+def sse(*parts: str, done: bool = True) -> bytes:
+    """vLLM 串流的位元組：先一個只有角色的事件，再逐段文字。"""
+    deltas = [{"role": "assistant", "content": ""}, *({"content": part} for part in parts)]
+    events = [json.dumps({"choices": [{"index": 0, "delta": delta}]}, ensure_ascii=False) for delta in deltas]
+    return "".join(f"data: {event}\n\n" for event in [*events, *(["[DONE]"] if done else [])]).encode()
 
 
 class FakeResponse(io.BytesIO):
@@ -37,40 +40,39 @@ class FakeResponse(io.BytesIO):
 
 
 class FakeHttp:
-    """取代 urlopen：依 judge／回覆／摘要分開計數，並記下送出的 payload。
+    """取代 urlopen，記下送出的 payload。
 
-    reply、judge：字串＝回傳的 content；Exception＝拋出；callable(payload, timeout)＝自訂。
+    reply：字串＝逐字串流的內容；bytes＝原始回應；Exception＝拋出；callable(payload, timeout)＝自訂；串列＝依次使用。
     """
 
-    def __init__(self, reply=REPLY, judge=JUDGE_JSON) -> None:
-        self.reply, self.judge = reply, judge
+    def __init__(self, reply=REPLY) -> None:
+        self.reply = reply
         self.payloads: list[dict] = []
-        self.kinds: list[str] = []
 
     def __call__(self, request, timeout=None):
         payload = json.loads(request.data)
-        if "response_format" in payload:
-            kind = "judge"
-        elif payload["messages"][0]["role"] == "system":
-            kind = "reply"
-        else:
-            kind = "summary"
         self.payloads.append(payload)
-        self.kinds.append(kind)
-        result = self.judge if kind == "judge" else self.reply
+        result = self.reply.pop(0) if isinstance(self.reply, list) else self.reply
         if callable(result):
             result = result(payload, timeout)
         if isinstance(result, BaseException):
             raise result
         if isinstance(result, io.IOBase):
             return result
-        return FakeResponse(json.dumps({"choices": [{"message": {"content": result}}]}).encode())
+        return FakeResponse(result if isinstance(result, bytes) else sse(*result))
 
-    def count(self, kind: str) -> int:
-        return self.kinds.count(kind)
 
-    def replies(self) -> list[dict]:
-        return [p for p, kind in zip(self.payloads, self.kinds) if kind == "reply"]
+class FakeAppraiser:
+    """依台詞回傳指定的六欄變化；沒指定就是沒有變化。error 有值時模擬模型不可用。"""
+
+    def __init__(self, deltas: dict[str, dict] | None = None, error: str = "") -> None:
+        self.deltas, self.error = deltas or {}, error
+
+    def warm_up(self) -> str:
+        return self.error
+
+    def appraise(self, text: str) -> Appraisal:
+        return Appraisal(error=self.error) if self.error else Appraisal(self.deltas.get(text, {"shy": 0.0}))
 
 
 class FakeClock:
@@ -78,28 +80,28 @@ class FakeClock:
 
     def __init__(self) -> None:
         self.now = 1000.0
-        self.slept: list[float] = []
 
     def monotonic(self) -> float:
         return self.now
 
     def sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
         self.now += seconds
 
 
 @contextmanager
-def isolated(http=None, env=None, clock: FakeClock | None = None):
-    """隔離日誌、環境變數、網路與本機模型；回傳暫存資料夾。"""
+def isolated(http=None, env=None, clock: FakeClock | None = None, appraiser: FakeAppraiser | None = None):
+    """隔離日誌、存檔、環境變數、網路與本機模型；回傳暫存資料夾。"""
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         folder = Path(tmp)
         stack.enter_context(patch.object(logger, "LOG_DIR", folder))
         for name in ("ERROR_LOG", "PROMPT_MD"):
             stack.enter_context(patch.object(logger, name, folder / getattr(logger, name).name))
         stack.enter_context(patch.object(history_store, "HISTORY_PATH", folder / "data" / "chat_history.json"))
+        stack.enter_context(patch.object(affect_store, "AFFECT_PATH", folder / "data" / "affect_state.json"))
         clean = {name: value for name, value in os.environ.items() if name not in SETTING_NAMES}
         stack.enter_context(patch.dict("os.environ", {**clean, **(VLLM_ENV if env is None else env)}, clear=True))
-        stack.enter_context(patch.object(va_emotion, "score_text", lambda text: (5.0, 5.0, "fakesha")))
+        appraiser = appraiser or FakeAppraiser()
+        stack.enter_context(patch.object(rushia_appraisal, "shared_appraiser", lambda: appraiser))
         stack.enter_context(patch("urllib.request.urlopen", http or FakeHttp()))
         clock = clock or FakeClock()
         stack.enter_context(patch("time.sleep", clock.sleep))
@@ -113,4 +115,3 @@ def history(turns: int) -> list[dict]:
     for i in range(1, turns + 1):
         out += [{"role": "user", "content": f"第{i}句問話"}, {"role": "assistant", "content": f"第{i}句回覆內容"}]
     return out
-

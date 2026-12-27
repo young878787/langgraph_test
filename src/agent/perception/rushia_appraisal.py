@@ -138,3 +138,9 @@ class Appraiser:
         except Exception as exc:
             deltas, error = {}, f"{type(exc).__name__}: {exc}"
         return Appraisal(deltas, error, time.perf_counter() - started)
+
+
+@lru_cache(maxsize=1)
+def shared_appraiser() -> Appraiser:
+    """整個行程共用一個，模型只載入一次。"""
+    return Appraiser()
