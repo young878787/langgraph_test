@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 
@@ -14,6 +15,7 @@ from agent.task_status import is_fake_praise_for_unproduced_task
 
 _LLM_JUDGE_FAILURE_REPORTED = False
 _VA_EXECUTOR: ThreadPoolExecutor | None = None
+_VA_SLOT = threading.BoundedSemaphore(1)
 
 
 def _score_va(text: str) -> dict:
@@ -27,11 +29,26 @@ def _score_va(text: str) -> dict:
     return {"va_valence": valence, "va_arousal": arousal, "va_model_sha": model_sha, "va_error": ""}
 
 
-def _start_va(text: str) -> Future:
+def _start_va(text: str) -> Future | None:
+    """同時最多一個評分在跑；前一輪的還沒跑完就略過這一輪，不排隊。"""
     global _VA_EXECUTOR
+    slot = _VA_SLOT
+    if not slot.acquire(blocking=False):
+        return None
     if _VA_EXECUTOR is None:
         _VA_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="judge-va")
-    return _VA_EXECUTOR.submit(_score_va, text)
+    future = _VA_EXECUTOR.submit(_score_va, text)
+    future.add_done_callback(lambda _: slot.release())
+    return future
+
+
+def _collect_va(future: Future | None) -> AgentState:
+    """VA 只供記錄，不得讓回覆等待：judge 結束時還沒算完就放棄，遲到的結果不會被讀取。"""
+    if future is not None and future.done():
+        return future.result()
+    reason = "本輪評分尚未完成" if future is not None else "前一輪評分尚未完成"
+    return {"va_valence": None, "va_arousal": None, "va_model_sha": "", "va_error": f"{reason}，略過"}
+
 
 def _fmt_judge_raw(raw1: str | None, raw2: str | None) -> str:
     parts = []
@@ -131,7 +148,7 @@ def judge_input(state: AgentState, config: AgentConfig) -> AgentState:
         result["judge_error"] = judge_error or "Judge LLM 連續兩次呼叫失敗"
         result["judge_raw_response"] = _fmt_judge_raw(raw1, raw2)
         result.update(turn_info)
-        result.update(va_future.result())
+        result.update(_collect_va(va_future))
         return result
 
     category = decision_data.get("category", "normal")
@@ -161,5 +178,5 @@ def judge_input(state: AgentState, config: AgentConfig) -> AgentState:
         "event_analysis": decision_data,  # Store the full rich JSON from LLM
         **turn_info,
     }
-    result.update(va_future.result())
+    result.update(_collect_va(va_future))
     return result

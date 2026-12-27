@@ -97,7 +97,7 @@ flowchart TD
 | `utils` | `clamp` | 純 |
 | `perception.asr` | `StreamingSpeech`：Silero VAD 逐窗、sherpa-onnx 串流 ASR、partial／final 事件、Smart Turn＋靜音保底判停、60 s 上限（移植自 cmu_chat `voice.py`，不含標點、echo guard、narrative idle） | 讀 `AI_models/`、CPU 推論 |
 | `perception.smart_turn` | numpy 版 Whisper log-mel、Smart Turn v3 ONNX → `END_OF_TURN` 機率（輸出是 logit，自己套 sigmoid） | 讀 `AI_models/`、CPU 推論 |
-| `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`stop_capture`，事件格式沿用 cmu_chat）；每個 final 交給 `speech-emotion` 背景執行緒，結果以之後的 `speech_emotion` 事件送出（決策見 [0003](../decisions/0003-speech-emotion.md)） | 同 `asr`、背景執行緒 |
+| `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`poll_events`／`stop_capture`，事件格式沿用 cmu_chat）；每個 final 交給 `speech-emotion` 背景執行緒，結果以之後的 `speech_emotion` 事件送出，上限見 M.6（決策見 [0003](../decisions/0003-speech-emotion.md)） | 同 `asr`、背景執行緒 |
 | `perception.speech_emotion` | `OnnxScorer`、`score_audio`：一句的最後 ≤8 s 音訊 → 9 類機率、top、model_sha（emotion2vec_plus_base 自行匯出的 fp32 ONNX） | 讀 `AI_models/`、CPU 推論 |
 | `perception.va_emotion` | `OnnxScorer`、`score_text`：單句 → (V, A, model_sha)，clip 到 1～9（移植自 cmu_chat `emotion.py` 的 scorer） | 讀 `AI_models/`、CPU 推論 |
 
@@ -156,4 +156,19 @@ CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM
 | `scripts/test_output_parser_contract.py` | 自製 assert | `output_parser.clean_response` 與 provider 清理一致 |
 | `scripts/test_response_finalization.py` | 自製 assert | `validators.finalize_response` 與 fallback |
 | `scripts/test_voice_perception.py` | unittest | `perception.asr` 判停（替身模型）、`voice_session` 切塊與接口、`speech_emotion` 事件（替身 scorer）、judge 的 VA 欄位；本機有 VA／語音情緒模型時另跑真模型 |
+| `scripts/voice/test_background_limits.py` | unittest | 60 秒上限後重啟、off 尾句、斷線、滿載、過期、多個 session、慢 VA（替身與 Event） |
 | `scripts/replay_pipeline.py` | 決策重播 | 見 [replay-pipeline.md](replay-pipeline.md) |
+
+### M.6 觀察用評分的等待與佇列上限
+
+VA 與語音情緒只供記錄（決策見 [0008](../decisions/0008-chat-voice-and-emotion-recovery.md)），不得讓回覆或 final 等待。
+
+| 工作 | 佇列上限 | 等待上限 | 滿載時 | 過期與斷線 |
+|---|---|---|---|---|
+| VA（`judge._start_va`、`judge._collect_va`） | 1 筆（`judge._VA_SLOT`） | 0：judge 結束時沒算完就略過 | 略過本輪，`va_error` 記原因 | 遲到的結果不會被讀取，不跨輪 |
+| 語音情緒（`VoiceSession`） | 每個 session `MAX_SESSION_EMOTIONS`（4）、全部 `MAX_EMOTIONS`（8），含執行中 | 0：`feed_pcm16`、`stop_capture`、`poll_events` 都不等 | 拒收最新一句，立刻回 `error` 有值的 `speech_emotion` | 超過 `EMOTION_EXPIRY_SECONDS`（10 秒）改回錯誤事件；`"disconnect"` 與重新 `start_capture` 會丟棄前一段的結果 |
+
+- 執行中的推論無法中止，只標記放棄；名額要等執行緒真的取出才歸還，所以評分卡死時佇列也不會變長，新的一律拒收。
+- `stop_capture("off")` 立即回傳最後一句 final 與 `capture_stopped`；還沒算完的語音情緒之後用 `poll_events` 取回。
+- 達 60 秒上限後引擎會停止；再次 `start_capture` 會建立新引擎，前一句只留下 `unsubmitted`，不會重送。
+- 2026-12-27 本機實測真模型：VA 第一次約 680 ms、之後 10～13 ms；語音情緒滿載 8 筆、各 8 秒音訊，含載入模型共 6.3 秒。

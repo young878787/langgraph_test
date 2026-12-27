@@ -232,7 +232,6 @@ class ParsedReplyTests(unittest.TestCase):
         with isolated(FakeHttp(judge=JUDGE_JSON)):
             state = run_turn(new_state(AgentConfig()))
         self.assertEqual((state["judge_source"], state["response"]), ("llm", REPLY))
-        self.assertIsInstance(state["va_valence"], float)
 
     def test_vllm_error_text_is_never_returned(self) -> None:
         with isolated(FakeHttp(reply="")):
