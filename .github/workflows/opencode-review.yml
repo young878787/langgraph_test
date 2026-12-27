@@ -10,20 +10,34 @@ jobs:
     permissions:
       id-token: write
       contents: read
-      pull-requests: read
+      pull-requests: write # 把審查結果留言到 PR
       issues: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: anomalyco/opencode/github@latest
+      # 固定 1.x：2.x 移除了 github 子指令，官方 action 一律安裝最新版所以不能用
+      - run: curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6
+      - run: opencode github run
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          model: opencode-go/deepseek-v4-pro
-          use_github_token: true
-          prompt: |
+          USE_GITHUB_TOKEN: "true"
+          # 自架的 OpenAI 相容端點；LOCAL_AI_URL 不含 /v1
+          LOCAL_AI_URL: ${{ secrets.LOCAL_AI_URL }}
+          LOCAL_AI_KEY: ${{ secrets.LOCAL_AI_KEY }}
+          LOCAL_AI_MODEL: ${{ secrets.LOCAL_AI_MODEL }}
+          MODEL: local/${{ secrets.LOCAL_AI_MODEL }}
+          OPENCODE_CONFIG_CONTENT: |
+            {
+              "provider": {
+                "local": {
+                  "npm": "@ai-sdk/openai-compatible",
+                  "options": { "baseURL": "{env:LOCAL_AI_URL}/v1", "apiKey": "{env:LOCAL_AI_KEY}" },
+                  "models": { "{env:LOCAL_AI_MODEL}": { "limit": { "context": 262144, "output": 32000 } } }
+                }
+              }
+            }
+          PROMPT: |
             請以「繁體中文」進行 Code Review，並著重於以下幾點：
             1. **PR 內容總結**：以條列式清晰整理此次 PR 異動的主要內容，方便快速掌握重點。
             2. **邏輯檢查與收斂**：檢查新增的程式碼是否有錯誤、潛在 Bug，或邏輯偏離的情況。若設計過度發散，請提供收斂的建議。
