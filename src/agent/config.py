@@ -155,6 +155,9 @@ class AgentConfig:
     google_model: str = field(
         default_factory=lambda: os.getenv("GOOGLE_MODEL", "gemma-4-31b-it")
     )
+    # 一輪從收到輸入起，judge 與回覆的所有請求、重試、等待共用的總時限；judge 最多用掉其中一段。
+    turn_timeout_seconds: float = 30.0
+    judge_timeout_seconds: float = 10.0
     temperature: float = 0.85
     retry_temperature: float = 0.3
     judge_temperature: float = field(

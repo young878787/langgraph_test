@@ -46,6 +46,8 @@ ActionStance = Literal[
 ]
 StreamPhase = Literal["opening", "just_chatting", "gaming", "superchat", "closing", "unknown"]
 
+# partial：送出一部分後中斷；failed：沒有送出任何內容
+ResponseOutcome = Literal["ok", "partial", "failed"]
 JudgeSource = Literal["llm", "rule"]
 KeywordConfidence = Literal["none", "single", "mixed"]
 IntentTarget = Literal["assistant", "user", "third_party", "none", "unknown"]
@@ -166,6 +168,13 @@ class AgentState(TypedDict, total=False):
     fake_praise: bool
     last_task_status: Dict[str, object]
     raw_llm_response: str
+    # 本輪總時限（time.monotonic() 時刻），由 judge 在每輪開頭寫入
+    turn_deadline: float
+    # 用途 → {"calls": 邏輯呼叫次數, "attempts": 實際送出的請求數，含重試}
+    llm_calls: Dict[str, Dict[str, int]]
+    response_outcome: ResponseOutcome
+    # 只供紀錄與系統提示，不得當成台詞
+    response_error: str
 
 
 def initial_state(config: AgentConfig) -> AgentState:

@@ -11,11 +11,11 @@
 ```mermaid
 flowchart TD
     Start["main.main"] --> Logs["logger.init_logs<br/>建立 logs/ 與 error.log、prompts.md、memory.md"]
-    Logs --> Arg{"sys.argv 含 --continuous"}
+    Logs --> Key{"providers.validate_backend 通過"}
+    Key -- "否：後端未知、必填設定空白" --> Stop["❌ 印出缺少的設定並結束"]
+    Key -- "是" --> Arg{"sys.argv 含 --continuous"}
     Arg -- "是" --> Cont["⏭️ main.continuous_validation<br/>逐輪進入 turn-pipeline A"]
-    Arg -- "否" --> Key{"AgentConfig.backend == vllm 且<br/>AI_API_URL 為空"}
-    Key -- "是" --> Stop["❌ 印出錯誤並結束"]
-    Key -- "否" --> Menu{"選單輸入（預設 1）"}
+    Arg -- "否" --> Menu{"選單輸入（預設 1）"}
     Menu -- "1" --> Cont
     Menu -- "2" --> Inter["⏭️ main.interactive_chat<br/>逐輪進入 I"]
     Menu -- "3" --> Chat["⏭️ main.continuous_chat_mode<br/>逐輪進入 I"]

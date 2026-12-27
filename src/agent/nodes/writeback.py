@@ -148,6 +148,10 @@ def _summarize_worker(
 
 def writeback(state: AgentState, config: AgentConfig | None = None) -> AgentState:
     cfg = config or AgentConfig()
+    if not state.get("response"):
+        # 沒有送出任何內容：不記歷史、姿態、任務結果，也不算宣洩（契約 C10、C18）。
+        return {"turn_count": state.get("turn_count", 0) + 1, "burst_pending": False}
+
     stance = state.get("action_stance", "tsundere_service")
     stance_history = list(state.get("stance_history", []))
     stance_history.append(stance)

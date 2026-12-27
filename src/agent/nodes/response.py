@@ -16,27 +16,6 @@ from agent.logger import log_error
 _LLM_FAILURE_REPORTED: set = set()
 
 
-def _safe_call(provider, system_prompt, user_prompt, temperature, max_output_tokens=None):
-    try:
-        return provider.generate(system_prompt, user_prompt, temperature, max_output_tokens)
-    except Exception as e:
-        key = "generate"
-        if key not in _LLM_FAILURE_REPORTED:
-            _LLM_FAILURE_REPORTED.add(key)
-            log_error("response", "_safe_call", e, {"backend": type(provider).__name__})
-        return None
-
-
-def _safe_call_with_history(provider, system_prompt, user_prompt, temperature, history, max_output_tokens=None):
-    try:
-        return provider.generate_with_history(system_prompt, user_prompt, temperature, history, max_output_tokens)
-    except Exception as e:
-        key = "generate_with_history"
-        if key not in _LLM_FAILURE_REPORTED:
-            _LLM_FAILURE_REPORTED.add(key)
-            log_error("response", "_safe_call_with_history", e, {"backend": type(provider).__name__})
-        return None
-
 def coerce_plain_response(text: str) -> str:
     """Keep response LLM as plain text while tolerating legacy JSON-shaped output."""
     if not text:
@@ -69,64 +48,59 @@ def coerce_plain_response(text: str) -> str:
     return cleaned
 
 
-def generate_response(state: AgentState, config: AgentConfig) -> AgentState:
-    t_start = time.perf_counter()
-    system_prompt, user_prompt = build_prompts(state)
-    provider = get_provider(config)
-    memory_enabled = state.get("memory_enabled", False)
-    conversation_history = state.get("conversation_history", [])
-    provider_history = conversation_history if memory_enabled else []
-    provider_history_count = len(provider_history)
-    provider_history_preview = format_provider_history_preview(provider_history)
-
+def generation_params(state: AgentState, config: AgentConfig) -> tuple[float, int]:
+    """本輪實際送出的 (temperature, max_output_tokens)，依 response_length 決定。"""
     response_length = state.get("response_length", "medium")
     if response_length == "long":
-        temperature = config.verbose_temperature
-        max_output_tokens = config.long_max_tokens
-    elif response_length == "long_long":
-        temperature = config.verbose_temperature
-        max_output_tokens = config.long_long_max_tokens
-    elif response_length == "short":
-        temperature = 0.75
-        max_output_tokens = config.short_max_tokens
-    else:
-        temperature = config.temperature
-        max_output_tokens = config.medium_max_tokens
+        return config.verbose_temperature, config.long_max_tokens
+    if response_length == "long_long":
+        return config.verbose_temperature, config.long_long_max_tokens
+    if response_length == "short":
+        return 0.75, config.short_max_tokens
+    return config.temperature, config.medium_max_tokens
 
-    if memory_enabled and conversation_history:
-        raw_response = _safe_call_with_history(
-            provider,
-            system_prompt,
-            user_prompt,
-            temperature,
-            conversation_history,
-            max_output_tokens,
-        )
-    else:
-        raw_response = _safe_call(provider, system_prompt, user_prompt, temperature, max_output_tokens)
 
-    if raw_response:
-        response = coerce_plain_response(raw_response)
-        response = smart_truncate(response, max_output_tokens)
-    else:
-        response = ""
+def generate_response(state: AgentState, config: AgentConfig) -> AgentState:
+    """產生一次回覆。沒有取得內容時 response 為空字串、response_outcome 為 failed，原因只寫在 response_error。"""
+    system_prompt, user_prompt = build_prompts(state)
+    deadline = state.get("turn_deadline") or time.monotonic() + config.turn_timeout_seconds
+    provider = get_provider(config, deadline)
+    provider_history = state.get("conversation_history", []) if state.get("memory_enabled", False) else []
+    temperature, max_output_tokens = generation_params(state, config)
+    calls = 0
+    error = ""
+    raw_response = ""
+
+    def _call(prompt: str) -> str:
+        nonlocal calls, error, raw_response
+        calls += 1
+        try:
+            if provider_history:
+                raw = provider.generate_with_history(
+                    system_prompt, prompt, temperature, provider_history, max_output_tokens
+                )
+            else:
+                raw = provider.generate(system_prompt, prompt, temperature, max_output_tokens)
+        except Exception as e:
+            error = str(e) or type(e).__name__
+            key = type(e).__name__
+            if key not in _LLM_FAILURE_REPORTED:
+                _LLM_FAILURE_REPORTED.add(key)
+                log_error("response", "generate_response", e, {"backend": type(provider).__name__})
+            return ""
+        error = ""
+        raw_response = raw
+        return smart_truncate(coerce_plain_response(raw), max_output_tokens)
 
     def _retry(correction: str) -> str:
-        retry_prompt = f"{user_prompt}\n\nCorrective instruction: {correction}"
-        if memory_enabled and conversation_history:
-            retry_raw = _safe_call_with_history(provider, system_prompt, retry_prompt, temperature, conversation_history, max_output_tokens)
-        else:
-            retry_raw = _safe_call(provider, system_prompt, retry_prompt, temperature, max_output_tokens)
-        if not retry_raw:
-            return ""
-        return smart_truncate(coerce_plain_response(retry_raw), max_output_tokens)
+        return _call(f"{user_prompt}\n\nCorrective instruction: {correction}")
 
-    finalized = finalize_response(state, response, config, retry=_retry)
+    response = _call(user_prompt)
+    # 呼叫失敗時 provider 已在總時限內重試過，不再追加修正重試。
+    finalized = finalize_response(state, response, config, retry=None if error else _retry)
     response = finalized.response
-    if finalized.raw_retry_response:
-        raw_response = finalized.raw_retry_response
-
-    total_ms = (time.perf_counter() - t_start) * 1000
+    if not response and not error:
+        error = finalized.validation.reason
 
     return {
         "response": response,
@@ -142,10 +116,14 @@ def generate_response(state: AgentState, config: AgentConfig) -> AgentState:
             "style_score": finalized.style.score,
             "style_signals": list(finalized.style.signals),
         },
+        "response_outcome": "ok" if response else "failed",
+        "response_error": error if not response else "",
+        "llm_calls": {
+            **state.get("llm_calls", {}),
+            "response": {"calls": calls, "attempts": getattr(provider, "attempts", 0)},
+        },
         "max_tokens": max_output_tokens,
-        "ttfb_ms": None,
-        "total_ms": total_ms,
-        "provider_history_count": provider_history_count,
-        "provider_history_preview": provider_history_preview,
-        "raw_llm_response": raw_response if raw_response else "",
+        "provider_history_count": len(provider_history),
+        "provider_history_preview": format_provider_history_preview(provider_history),
+        "raw_llm_response": raw_response,
     }

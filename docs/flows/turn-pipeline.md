@@ -29,7 +29,7 @@ flowchart TD
 
 | 圖節點 | 函式 | 寫入欄位 |
 |---|---|---|
-| judge | `judge.judge_input` | category、classifier_category、trigger、keyword_signals、keyword_confidence、uncertain_flag、judge_source、judge_raw_response、judge_error、fake_praise、ambiguous_flag、sarcasm_possible、requires_action、intent_target、event_analysis、va_valence、va_arousal、va_model_sha、va_error |
+| judge | `judge.judge_input` | category、classifier_category、trigger、keyword_signals、keyword_confidence、uncertain_flag、judge_source、judge_raw_response、judge_error、fake_praise、ambiguous_flag、sarcasm_possible、requires_action、intent_target、event_analysis、va_valence、va_arousal、va_model_sha、va_error、turn_deadline、llm_calls |
 | emotion／emotion_tick | `emotion.update_emotion`／`emotion.tick_emotion` | emotion、last_category、consecutive_same_category、character_state、character_state_diff、state_transition_reason |
 | stance | `defect.decide_defect_strategy` | action_stance、consecutive_same_stance |
 | tone | `tone.build_tone_strategy` | tone_hints、response_length、response_goal、response_flow、flow_reason、resolved_emotion、acting_brief、expression_projection |
@@ -43,7 +43,7 @@ flowchart TD
 
 ## B. judge：事件分析與 rule fallback
 
-階段：先跑純函式關鍵字分類，再最多 2 次外部 LLM 呼叫；失敗時退回純函式規則。VA 打分數在 `judge-va` 背景執行緒（本機 ONNX，CPU）與上述步驟並行。
+階段：先跑純函式關鍵字分類，再最多 2 次外部 LLM 呼叫；失敗時退回純函式規則。每輪在此寫入 `turn_deadline`（`AgentConfig.turn_timeout_seconds`，30 秒），judge 最多用掉 `judge_timeout_seconds`（10 秒）。VA 打分數在 `judge-va` 背景執行緒（本機 ONNX，CPU）與上述步驟並行。
 決策見 [0002](../decisions/0002-voice-perception-and-va.md)。
 `judge._safe_llm_call` 吞掉 provider 例外並回傳 None，整個行程只在第一次失敗時 `logger.log_error`（全域旗標 `judge._LLM_JUDGE_FAILURE_REPORTED`）。
 
@@ -57,7 +57,8 @@ flowchart TD
     Prompt --> Call1[["provider.generate_json 第 1 次<br/>AgentConfig.judge_temperature、judge_max_output_tokens"]]
     Call1 --> Parse1{"judge_validators.parse_judge_output_v2<br/>回傳 dict？"}
     Parse1 -- "有效" --> LlmOk
-    Parse1 -- "None：空回應、非 JSON、category 無效" --> Call2[["provider.generate_json 第 2 次"]]
+    Parse1 -- "None，且沒有取得回應<br/>provider 內部已重試過" --> Fallback
+    Parse1 -- "None：非 JSON、category 無效" --> Call2[["provider.generate_json 第 2 次"]]
     Call2 --> Parse2{"parse_judge_output_v2<br/>回傳 dict？"}
     Parse2 -- "有效" --> LlmOk["✅ judge_source=llm、appraisal_confidence=high<br/>event_analysis＝完整 JSON；fake_praise 另行計算"]
     Parse2 -- "None" --> Fallback["judge._run_smart_fallback<br/>採 classifier 結果 + judge_validators 的 rule 版 event_analysis"]
@@ -218,7 +219,7 @@ flowchart TD
 
 ## F. respond：產生回覆與守門
 
-階段：外部 LLM 呼叫（最多 1 次正常 + 1 次修正重試）。`response.generate_response` 與 `main.py` 串流路徑共用 `validators.finalize_response` 的守門政策。
+階段：外部 LLM 呼叫（最多 1 次正常 + 1 次修正重試），全部計入 `turn_deadline`。`response.generate_response` 與 `main.py` 串流路徑共用 `validators.finalize_response` 的守門政策。
 
 ```mermaid
 flowchart TD
@@ -226,20 +227,23 @@ flowchart TD
     Build --> Hist{"state[memory_enabled] 且 conversation_history 非空"}
     Hist -- "是" --> CallH[["provider.generate_with_history"]]
     Hist -- "否" --> CallP[["provider.generate"]]
-    CallH --> Coerce["response.coerce_plain_response<br/>output_parser.smart_truncate 到 max_output_tokens"]
-    CallP --> Coerce
+    CallH --> Got{"取得內容<br/>（providers.ProviderError＝沒有）"}
+    CallP --> Got
+    Got -- "否" --> Failed["❌ response 為空字串、response_outcome=failed<br/>原因只寫 response_error"]
+    Got -- "是" --> Coerce["response.coerce_plain_response<br/>output_parser.smart_truncate 到 max_output_tokens"]
     Coerce --> Valid1{"validators.validate_response_invariants<br/>空字串、短於最短可讀長度、承認未產出的成果"}
     Valid1 -- "valid" --> Ok["✅ response＝LLM 輸出<br/>response_validation 記 style_score 與 style_signals"]
     Valid1 -- "invalid（有 retry）" --> Retry[["provider 重試 1 次<br/>附 validators.corrective_instruction"]]
     Retry --> Valid2{"validate_response_invariants"}
     Valid2 -- "valid" --> Ok
-    Valid2 -- "invalid" --> Fallback["validators.fallback_response_with_metadata<br/>依 category／stance 的固定台詞"]
+    Valid2 -- "空字串" --> Failed
+    Valid2 -- "有內容但 invalid" --> Fallback["validators.fallback_response_with_metadata<br/>依 category／stance 的固定台詞"]
     Fallback --> Valid3{"validate_response_invariants"}
     Valid3 -- "valid" --> FbOut["⚠️ fallback_used=True<br/>fallback_reason、fallback_template_id"]
     Valid3 -- "invalid" --> Safety["⚠️ safety.unproduced_artifact.1 或 safety.readable.1<br/>固定安全句"]
 ```
 
-依 `state["response_length"]` 決定生成參數（`response.generate_response`；`main.py` 串流路徑只選 max tokens，temperature 用 `AgentConfig.temperature`）：
+依 `state["response_length"]` 決定生成參數（`response.generation_params`；`main.py` 串流路徑只選 max tokens，temperature 用 `AgentConfig.temperature`）：
 
 | response_length | temperature | max_output_tokens | 最短可讀長度 |
 |---|---|---|---|
@@ -249,8 +253,9 @@ flowchart TD
 | long_long | `AgentConfig.verbose_temperature`（0.92） | `AgentConfig.long_long_max_tokens`（250） | 20 |
 
 - `validators.validate_response_invariants` 只擋正確性（空、過短、fake_praise 時說出「我寫的」類字樣）；人格風格由 `validators.score_style_alignment` 只記錄訊號、不擋。
-- provider 層失敗時不一定回 None：`providers.GoogleAIStudioProvider.generate`／`generate_with_history` 重試後回傳字串「（API 暫時無法回應，請稍後重試）」，`providers.VllmProvider` 空內容時回「（模型未返回内容）」。這些字串長度足夠，**會通過 `validate_response_invariants`**，不會觸發重試或 fallback，`fallback_used` 為 False，並會被當成回覆寫進 `conversation_history`。
-- 只有 `response._safe_call`／`response._safe_call_with_history` 捕捉到例外（回 None → 空字串）才會走重試與 fallback。
+- **失敗不說話**（契約 C15）：空內容、逾時、斷線、HTTP 錯誤一律由 provider 拋 `providers.ProviderError`，不回傳錯誤字串。`response` 為空字串，`fallback_used` 為 False，`writeback` 不寫歷史、姿態、任務結果，也不清 `trigger_counters`（沒有送出就不算宣洩）。
+- 固定台詞只用在「有內容、但連續兩次未通過檢查」，不用來遮蓋呼叫失敗。
+- 重試只有一層：每次 provider 呼叫最多 `providers.MAX_ATTEMPTS`（3）次嘗試，等待與重試都不得超過 `turn_deadline`。`llm_calls` 依用途分開記邏輯呼叫數 `calls` 與實際請求數 `attempts`。
 - 圖路徑下 `ttfb_ms` 恆為 None；串流路徑由 `main.py` 量測。
 
 ## G. writeback：狀態回寫與長期記憶

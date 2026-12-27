@@ -28,6 +28,7 @@ if _seed:
 
 from agent.config import AgentConfig
 from agent.graph import build_graph, new_state
+from agent.llm.providers import validate_backend
 from agent.scenario_runner import CONTINUOUS_SCENARIO
 from agent.logger import init_logs, log_error, log_prompt
 
@@ -633,15 +634,14 @@ def main():
     init_logs()
     print("📝 日誌系統已初始化 (logs/error.log, logs/prompts.md)")
 
-    import sys
-    if "--continuous" in sys.argv:
-        config = AgentConfig()
-        continuous_validation()
+    try:
+        validate_backend(AgentConfig())
+    except RuntimeError as e:
+        print(f"\n❌ {e}\n請在 .env 檔案中修正後再啟動。")
         return
 
-    config = AgentConfig()
-    if config.backend == "vllm" and not os.getenv("AI_API_URL", ""):
-        print("\n❌ AI_API_URL 未設定！請在 .env 檔案中設定遠端 vLLM 位址。")
+    if "--continuous" in sys.argv:
+        continuous_validation()
         return
 
     print("\n" + "=" * 70)
