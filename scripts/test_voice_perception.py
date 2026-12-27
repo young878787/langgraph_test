@@ -372,7 +372,8 @@ VALID_NORMAL_JUDGE = """{
   "target": "assistant",
   "state_delta_suggestion": {}
 }"""
-VA_KEYS = {"va_valence", "va_arousal", "va_model_sha", "va_error"}
+# turn_deadline 是每次呼叫的時刻，兩次本來就不同，不屬於判斷結果。
+VA_KEYS = {"va_valence", "va_arousal", "va_model_sha", "va_error", "turn_deadline"}
 
 
 class _SequenceProvider:
