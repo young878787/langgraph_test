@@ -4,6 +4,8 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
+from agent.affect.expression import LABELS, describe
+
 # 日志文件路径
 LOG_DIR = Path(__file__).parent.parent.parent / "logs"
 ERROR_LOG = LOG_DIR / "error.log"
@@ -76,315 +78,57 @@ def log_error(
         print(f"警告：無法寫入錯誤日誌: {e}")
 
 
-def log_prompt(
-    scenario_id: int,
-    user_input: str,
-    system_prompt: str,
-    response: str,
-    action_stance: str,
-    emotion: float,
-    model: Optional[str] = None,
-    temperature: Optional[float] = None,
-    tone: Optional[str] = None,
-    defect_mode: Optional[str] = None,
-    ttfb_ms: Optional[float] = None,
-    total_ms: Optional[float] = None,
-    max_tokens: Optional[int] = None,
-    trigger: str = "",
-    judge_source: str = "",
-    judge_raw_response: str = "",
-    classifier_category: str = "",
-    judge_error: str = "",
-    provider_history_count: Optional[int] = None,
-    provider_history_preview: str = "",
-    stance_reason: str = "",
-    response_flow: str = "",
-    response_goal: str = "",
-    flow_reason: str = "",
-    raw_llm_response: str = "",
-    va_valence: Optional[float] = None,
-    va_arousal: Optional[float] = None,
-    backend: str = "",
-    streamed: bool = False,
-    outcome: str = "",
-    error: str = "",
-    llm_calls: Optional[dict] = None,
-) -> None:
-    """
-    記錄輸入輸出資訊到 prompts.md
-    """
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def log_prompt(turn: int, state: dict) -> None:
+    """把一輪的輸入、回覆、情緒與實際請求參數寫進 prompts.md。數值都取自 state 裡的實際值。"""
+    error = " ".join(state.get("response_error", "").split()).replace("|", "\\|")[:200]
+    affect, expression, first_ms = state["affect"], state["expression"], state.get("ttfb_ms")
+    deltas = state["affect_deltas"]
+    rows = [
+        ("📨 結果", f"{state['response_outcome']}{'：' + error if error else ''}"),
+        ("🎭 情緒", describe(expression)),
+        ("📈 變化", "、".join(f"{LABELS[k]} {v:+.2f}" for k, v in deltas.items()) or f"無（{state['appraisal_error']}）"),
+        ("📊 回覆後的六欄", "、".join(f"{LABELS[k]} {v:.2f}" for k, v in affect.now.items())),
+        ("🔌 後端", f"{state['llm_backend']}（{'串流' if state['streamed'] else '一次送出'}）"),
+        ("🤖 模型", f"`{state['llm_model']}`"),
+        ("📞 LLM 請求", f"{state['llm_attempts']} 次"),
+        ("🌡️ 溫度", state["temperature"]),
+        ("🧠 帶入歷史", f"{state['provider_history_count']} 則"),
+        ("⏱️ 六欄推論", f"{state['appraisal_ms']:.0f}ms"),
+        ("⏱️ 首字延遲", "無（沒有送出文字）" if first_ms is None else f"{first_ms:.0f}ms"),
+        ("⏱️ 總耗時", f"{state['total_ms']:.0f}ms"),
+    ]
+    table = "\n".join(f"| {name} | {value} |" for name, value in rows)
+    entry = f"""
+## 📌 第 {turn} 輪
 
-    _write_markdown_log(
-        scenario_id=scenario_id,
-        timestamp=timestamp,
-        user_input=user_input,
-        system_prompt=system_prompt,
-        response=response,
-        action_stance=action_stance,
-        emotion=emotion,
-        model=model,
-        temperature=temperature,
-        tone=tone,
-        defect_mode=defect_mode,
-        ttfb_ms=ttfb_ms,
-        total_ms=total_ms,
-        max_tokens=max_tokens,
-        trigger=trigger,
-        judge_source=judge_source,
-        judge_raw_response=judge_raw_response,
-        classifier_category=classifier_category,
-        judge_error=judge_error,
-        provider_history_count=provider_history_count,
-        provider_history_preview=provider_history_preview,
-        stance_reason=stance_reason or flow_reason,
-        response_flow=response_flow,
-        response_goal=response_goal,
-        raw_llm_response=raw_llm_response,
-        va_valence=va_valence,
-        va_arousal=va_arousal,
-        backend=backend,
-        streamed=streamed,
-        outcome=outcome,
-        error=error,
-        llm_calls=llm_calls,
-    )
-
-
-def log_raw_io(
-    scenario_id: int,
-    input_data: dict,
-    output_data: dict,
-) -> None:
-    """
-    記錄原始輸入輸出數據（JSON格式）到 prompts.md
-    """
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    import json
-
-    md_entry = f"""
-## 📊 場景 {scenario_id} - 原始數據
-
-> 🕐 **時間**: {timestamp}
-
-### 📥 輸入數據
-```json
-{json.dumps(input_data, ensure_ascii=False, indent=2)}
-```
-
-### 📤 輸出數據
-```json
-{json.dumps(output_data, ensure_ascii=False, indent=2)}
-```
-
----
-"""
-
-    try:
-        with open(PROMPT_MD, "a", encoding="utf-8") as f:
-            f.write(md_entry)
-            f.flush()
-    except Exception as e:
-        print(f"警告：無法寫入 Markdown 原始數據日誌: {e}")
-
-
-def _write_markdown_log(
-    scenario_id: int,
-    timestamp: str,
-    user_input: str,
-    system_prompt: str,
-    response: str,
-    action_stance: str,
-    emotion: float,
-    model: Optional[str] = None,
-    temperature: Optional[float] = None,
-    tone: Optional[str] = None,
-    defect_mode: Optional[str] = None,
-    ttfb_ms: Optional[float] = None,
-    total_ms: Optional[float] = None,
-    max_tokens: Optional[int] = None,
-    trigger: str = "",
-    judge_source: str = "",
-    judge_raw_response: str = "",
-    classifier_category: str = "",
-    judge_error: str = "",
-    provider_history_count: Optional[int] = None,
-    provider_history_preview: str = "",
-    stance_reason: str = "",
-    response_flow: str = "",
-    response_goal: str = "",
-    raw_llm_response: str = "",
-    va_valence: Optional[float] = None,
-    va_arousal: Optional[float] = None,
-    backend: str = "",
-    streamed: bool = False,
-    outcome: str = "",
-    error: str = "",
-    llm_calls: Optional[dict] = None,
-) -> None:
-    """
-    將日誌以現代化 Markdown 格式寫入 prompts.md
-    
-    Args:
-        各參數同 log_prompt
-    """
-    from agent.state import STANCE_EMOJI
-    
-    emotion_bar = _fmt_emotion_bar_md(emotion)
-    emotion_zone = _fmt_emotion_zone_md(emotion)
-    stance_emoji = STANCE_EMOJI.get(action_stance, f"❓ {action_stance}")
-    tone_label = _fmt_tone_label(tone) if tone else "未設定"
-    
-    md_entry = f"""
-## 📌 場景 {scenario_id}
-
-> 🕐 **時間**: {timestamp}
+> 🕐 **時間**: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
 ### 🧑 使用者輸入
 ```
-{user_input}
+{state["user_input"]}
 ```
 
 ### 🤖 模型回應
 ```
-{response}
+{state["response"]}
 ```
 
 ### 📊 元數據
 | 項目 | 值 |
 |------|-----|
-| 🔀 行為 | {stance_emoji} |
-| 😊 情緒值 | {emotion_bar} |
-| 🌗 情緒區間 | {emotion_zone} |
-"""
-    
-    if outcome:
-        reason = " ".join(error.split()).replace("|", "\\|")[:200]
-        md_entry += f"| 📨 結果 | {outcome}{'：' + reason if reason else ''} |\n"
-    if backend:
-        md_entry += f"| 🔌 後端 | {backend}（{'串流' if streamed else '非串流'}） |\n"
-    if llm_calls:
-        counts = "、".join(f"{name} {c['calls']} 次（請求 {c['attempts']}）" for name, c in llm_calls.items())
-        md_entry += f"| 📞 LLM 呼叫 | {counts} |\n"
-    if model:
-        md_entry += f"| 🤖 模型 | `{model}` |\n"
-    if temperature is not None:
-        md_entry += f"| 🌡️ 溫度 | {temperature} |\n"
-    if max_tokens is not None:
-        md_entry += f"| 📏 MAX_TOKENS | {max_tokens} |\n"
-    if tone:
-        md_entry += f"| 🗣️ 語氣 | {tone_label} |\n"
-    else:
-        md_entry += "| 🗣️ 語氣 | 未設定 |\n"
-    if defect_mode:
-        md_entry += f"| 🎭 缺陷模式 | {defect_mode} |\n"
-    if response_goal:
-        md_entry += f"| 🎯 回應目的 | `{response_goal}` |\n"
-    if response_flow:
-        md_entry += f"| 🧭 回答節奏 | `{response_flow}` |\n"
-    if stance_reason:
-        md_entry += f"| 🧩 行為原因 | `{stance_reason}` |\n"
-    if ttfb_ms is not None:
-        md_entry += f"| ⏱️ 首字延遲 | {ttfb_ms:.0f}ms |\n"
-    else:
-        md_entry += "| ⏱️ 首字延遲 | 無（沒有送出文字） |\n"
-    if total_ms is not None:
-        md_entry += f"| ⏱️ 總耗時 | {total_ms:.0f}ms |\n"
-    if va_valence is not None and va_arousal is not None:
-        md_entry += f"| 💓 VA 效價／喚醒 | {va_valence:.2f}／{va_arousal:.2f} |\n"
-    else:
-        md_entry += "| 💓 VA 效價／喚醒 | N/A |\n"
+{table}
 
-    md_entry += "\n### ⚙️ 系統提示詞\n<details>\n<summary>點擊展開/收起系統提示詞</summary>\n\n```\n"
-    md_entry += system_prompt[:1000]
-    if len(system_prompt) > 1000:
-        md_entry += f"\n... (已截斷，完整長度: {len(system_prompt)} 字符)"
-    md_entry += "\n```\n\n</details>\n"
-
-    if provider_history_count is not None:
-        md_entry += f"""
-
-### 🧠 Provider 短期記憶
-| 項目 | 值 |
-|------|-----|
-| 實際傳入 `conversation_history` | {provider_history_count} 筆 |
-
-<details>
-<summary>實際傳入片段（太多會截短省略）</summary>
-
-```text
-{provider_history_preview or "無短期原文歷史傳入 provider。"}
+### 💭 念頭
+```
+{state["thought"]}
 ```
 
-</details>
+### 📦 原始模型輸出
+```text
+{state["raw_llm_response"].strip()}
+```
+
+---
 """
-
-    _judge_triggers = ("在意我", "幫我")
-    if trigger and any(t in trigger for t in _judge_triggers):
-        judge_emoji = "🤖" if judge_source == "llm" else "📏"
-        fallback_label = " （規則回退）" if judge_source == "rule" else ""
-        md_entry += f"""
-### 🔍 Judge 判斷
-| 項目 | 值 |
-|------|-----|
-| 🔑 觸發詞 | `{trigger}` |
-| 📋 關鍵字分類 | `{classifier_category}` |
-| {judge_emoji} Judge 來源 | `{judge_source}`{fallback_label} |
-"""
-        if judge_raw_response:
-            trimmed = judge_raw_response.strip()[:160]
-            md_entry += f"| 📝 Judge 原始回應 | `{trimmed}` |\n"
-        if judge_error:
-            err_trimmed = judge_error.strip()[:200]
-            md_entry += f"| ⚠️ Judge 錯誤 | `{err_trimmed}` |\n"
-
-    if raw_llm_response:
-        md_entry += "\n### 📦 原始模型輸出 (Raw Output)\n<details>\n<summary>點擊展開/收起模型原始輸出</summary>\n\n```text\n"
-        md_entry += raw_llm_response.strip()
-        md_entry += "\n```\n\n</details>\n"
-
-    md_entry += "\n---\n"
-    
-    try:
-        with open(PROMPT_MD, "a", encoding="utf-8") as f:
-            f.write(md_entry)
-            f.flush()
-    except Exception as e:
-        print(f"警告：無法寫入 Markdown 日誌: {e}")
-
-
-def _fmt_emotion_bar_md(value: float) -> str:
-    """格式化情緒條（Markdown 版本）"""
-    num_fill = max(0, min(10, int((value + 1.0) / 2.0 * 10)))
-    bar = "█" * num_fill + "░" * (10 - num_fill)
-    if value > 0.3:
-        label = "🔥 激動"
-    elif value > -0.3:
-        label = "😊 溫和"
-    else:
-        label = "😌 冷靜"
-    return f"[{bar}] {label} `{value:+.3f}`"
-
-
-def _fmt_emotion_zone_md(value: float) -> str:
-    """格式化情緒區間，對照 response_flow 的加權選擇。"""
-    if value < -0.3:
-        return "`cold` 冷淡"
-    if value < 0.3:
-        return "`normal` 穩定"
-    if value < 0.7:
-        return "`warm` 動搖"
-    return "`hot` 炸毛"
-
-
-def _fmt_tone_label(tone_hints: str) -> str:
-    """從多行語氣提示中提取首行標題"""
-    if not tone_hints:
-        return "未設定"
-    first_line = tone_hints.split("\n")[0].strip()
-    if first_line.startswith("【") and "】" in first_line:
-        return first_line
-    if len(first_line) > 40:
-        return first_line[:37] + "..."
-    return first_line
+    with open(PROMPT_MD, "a", encoding="utf-8") as f:
+        f.write(entry)

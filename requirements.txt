@@ -6,3 +6,4 @@ sherpa-onnx==1.12.40
 sherpa-onnx-core==1.12.40
 onnxruntime==1.32.0
 tokenizers==0.23.3
+opencc-python-reimplemented==0.1.7

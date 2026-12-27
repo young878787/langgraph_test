@@ -3,30 +3,14 @@ from __future__ import annotations
 import json
 import re
 
+from opencc import OpenCC
+
 """Canonical response-output parsing helpers.
 
 Cleaning is intentionally structural: it removes reasoning/wrapper metadata but
 does not use language, persona phrases, or line position to guess which answer
 the model meant to return.
 """
-
-
-def smart_truncate(text: str, max_tokens: int) -> str:
-    """Truncate at a sentence or pause boundary when one is available."""
-    if not text or len(text) <= max_tokens:
-        return text
-
-    sentence_end = re.compile(r"[。！？!?…~～]+")
-    for match in reversed(list(sentence_end.finditer(text))):
-        if match.end() <= max_tokens:
-            return text[: match.end()].rstrip()
-
-    pause = re.compile(r"[，,、；;：:）\)】」』》〉]")
-    for match in reversed(list(pause.finditer(text))):
-        if match.end() <= max_tokens:
-            return text[: match.end()].rstrip()
-
-    return text[:max_tokens].rstrip()
 
 
 _JSON_RESPONSE_KEYS = ("final_answer", "response", "answer", "content", "text", "line")
@@ -65,13 +49,8 @@ def _unwrap_known_json(text: str) -> str | None:
     return candidate.strip()
 
 
-def clean_response(raw_response: str, state: dict | None = None) -> str:
-    """Remove structural model metadata while conservatively preserving text.
-
-    ``state`` remains accepted for API compatibility, but response cleaning is
-    deliberately independent of persona/routing state.
-    """
-    del state
+def clean_response(raw_response: str) -> str:
+    """Remove structural model metadata while conservatively preserving text."""
     if not raw_response:
         return ""
 
@@ -124,5 +103,16 @@ def may_be_wrapped(text: str) -> bool:
     return bool(_WRAPPER_START.match(text))
 
 
-def is_valid_response(response: str, min_length: int = 5) -> bool:
-    return bool(response and len(response.strip()) >= min_length)
+_TAIWAN = OpenCC("s2tw")
+_CLAUSE_END = re.compile(r"[，。！？!?；：、…～~\n]")
+
+
+def to_taiwan(text: str) -> str:
+    """一律轉成臺灣繁體（使用者 2026-12-27 決定每句都硬轉）；要整個子句一起轉，才能依前後文選字。"""
+    return _TAIWAN.convert(text)
+
+
+def complete_clauses(text: str) -> int:
+    """text 裡已經收完整的子句到第幾個字；最後一個標點之後的還沒收完。"""
+    ends = [match.end() for match in _CLAUSE_END.finditer(text)]
+    return ends[-1] if ends else 0

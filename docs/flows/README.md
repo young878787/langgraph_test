@@ -4,13 +4,13 @@
 
 | 檔名 | 類別 | 內容 | 章節字母 |
 |---|---|---|---|
-| [turn-pipeline.md](turn-pipeline.md) | 流程檔 | 單輪 `graph.invoke`：judge → emotion → stance → tone → respond → writeback，含 judge fallback、串流、守門、歷史回寫 | A–G |
+| [turn-pipeline.md](turn-pipeline.md) | 流程檔 | 單輪 `graph.invoke`：appraise → respond → writeback，含六欄推論降級、串流、歷史回寫 | A、F、G、N（B–E 已移除，不重用） |
 | [cli-entrypoints.md](cli-entrypoints.md) | 流程檔 | `main.py` 模式選擇、單輪顯示與對話存檔 | H–I |
-| [replay-pipeline.md](replay-pipeline.md) | 流程檔 | `scripts/replay_pipeline.py` 決策管線重播 | J |
+| [replay-pipeline.md](replay-pipeline.md) | 流程檔 | `scripts/replay_pipeline.py` 以正式的圖重播台詞 | J |
 | [ci-lint.md](ci-lint.md) | 流程檔 | GitHub Actions lint workflow | K |
 | [module-structure.md](module-structure.md) | 結構檔 | 模組 import 依賴、職責、設定、外部資源、手動測試腳本 | L–M |
 
-下一個可用字母：N
+下一個可用字母：O
 
 ## 5.1 何時畫圖
 

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "chat"))
 from support import FakeHttp, history, isolated  # noqa: E402
 
 from agent import history_store  # noqa: E402
+from agent.affect.expression import express  # noqa: E402
 from agent.config import AgentConfig  # noqa: E402
 from agent.graph import build_graph, new_state  # noqa: E402
 from agent.nodes.writeback import writeback  # noqa: E402
@@ -36,6 +37,8 @@ def turn(user: str, reply: str, state: dict | None = None, config: AgentConfig |
     config = config or AgentConfig()
     state = dict(state or new_state(config))
     state.update(user_input=user, response=reply)
+    expression = express(state["affect"])
+    state.update(response_outcome="ok", expression=expression)
     return {**state, **writeback(state, config)}
 
 
@@ -67,14 +70,14 @@ def test_facts_reach_the_model_as_raw_text() -> None:
         state["user_input"] = "所以你要吃什麼？"
         build_graph(AgentConfig()).invoke(state)
     assert_equal(
-        http_.replies()[0]["messages"][1:-1],
+        http_.payloads[0]["messages"][1:-1],
         [{"role": "user", "content": PEPPER}, {"role": "assistant", "content": REFUSAL}],
         "the preference and the refusal should reach the model unchanged",
     )
 
 
 def test_failed_call_does_not_change_memory() -> None:
-    with isolated(FakeHttp(reply="", judge="")):
+    with isolated(FakeHttp(reply="")):
         state = new_state(AgentConfig())
         state["conversation_history"] = history(9)
         state["user_input"] = "失敗的一句"
@@ -89,7 +92,7 @@ def test_no_extra_calls_at_any_length() -> None:
         for i in range(21):
             state["user_input"] = f"第{i}句"
             state = build_graph(AgentConfig()).invoke(state)
-    assert_equal(http_.kinds, ["judge", "reply"] * 21, "every turn should make exactly one judge and one reply call")
+    assert_equal(len(http_.payloads), 21, "every turn should make exactly one call, the reply")
 
 
 def test_limit_follows_passed_config_and_survives_restart() -> None:

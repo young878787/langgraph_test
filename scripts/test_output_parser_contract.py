@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ if str(SRC_PATH) not in sys.path:
     sys.path.insert(0, str(SRC_PATH))
 
 from agent.llm.output_parser import clean_response
-from agent.llm.providers import GoogleAIStudioProvider, clean_response as provider_clean_response
+from agent.llm.providers import GoogleAIStudioProvider
 
 
 def main() -> None:
@@ -38,7 +39,6 @@ def main() -> None:
     for name, raw, expected in cases:
         actual = clean_response(raw)
         assert actual == expected, f"{name}: {actual!r} != {expected!r}"
-        assert provider_clean_response(raw) == actual, f"{name}: provider/parser contract drift"
 
     provider = GoogleAIStudioProvider.__new__(GoogleAIStudioProvider)
     provider.model = "fake-model"
@@ -50,7 +50,9 @@ def main() -> None:
             )
         )
     )
-    streamed = "".join(provider.generate_stream("system", "user", 0.5))
+    messages = [{"role": "system", "content": "system"}, {"role": "user", "content": "user"}]
+    limit = time.monotonic() + 30
+    streamed = "".join(provider.stream(messages, 0.5, 200, limit, limit))
     assert streamed == raw_stream, "provider transport must preserve true streaming chunks"
     assert clean_response(streamed) == clean_response(raw_stream), "post-stream cleaning contract drift"
 

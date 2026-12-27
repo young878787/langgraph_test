@@ -10,6 +10,21 @@ HISTORY_PATH = Path(__file__).parent.parent.parent / "data" / "chat_history.json
 _VERSION = 1
 
 
+def write_replacing(path: Path, data: dict) -> None:
+    """先寫暫存檔再替換，寫到一半中斷也不會弄壞原本的存檔。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def set_aside(path: Path) -> str:
+    """把損壞的存檔改名保留，回傳新檔名。"""
+    backup = path.with_name(f"{path.name}.bad-{datetime.now():%Y%m%d-%H%M%S-%f}")
+    os.replace(path, backup)
+    return backup.name
+
+
 def _parse(text: str) -> list[dict[str, str]]:
     data = json.loads(text)
     if not isinstance(data, dict) or data.get("version") != _VERSION or not isinstance(data.get("messages"), list):
@@ -34,19 +49,11 @@ def load(max_turns: int) -> list[dict[str, str]]:
     try:
         return _parse(text)[-max(1, max_turns) * 2:]
     except ValueError as exc:
-        backup = HISTORY_PATH.with_name(f"{HISTORY_PATH.name}.bad-{datetime.now():%Y%m%d-%H%M%S-%f}")
-        os.replace(HISTORY_PATH, backup)
-        raise ValueError(f"對話存檔損壞，已改名為 {backup.name}") from exc
+        raise ValueError(f"對話存檔損壞，已改名為 {set_aside(HISTORY_PATH)}") from exc
 
 
 def save(messages: list[dict[str, str]]) -> None:
-    """先寫暫存檔再替換，寫到一半中斷也不會弄壞原本的存檔。"""
-    HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary = HISTORY_PATH.with_name(HISTORY_PATH.name + ".tmp")
-    temporary.write_text(
-        json.dumps({"version": _VERSION, "messages": messages}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    os.replace(temporary, HISTORY_PATH)
+    write_replacing(HISTORY_PATH, {"version": _VERSION, "messages": messages})
 
 
 def clear() -> None:
