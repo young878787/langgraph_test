@@ -1,6 +1,6 @@
 # 0002 語音輸入判停與 VA 情緒記錄
 
-- 狀態：採用
+- 狀態：採用（第 4 條被 [0008](0008-chat-voice-and-emotion-recovery.md) 修改）
 - 日期：2026-12-14
 - 來源：[計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1、§5；使用者 2026-12-14 的決定
 

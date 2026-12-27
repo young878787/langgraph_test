@@ -9,12 +9,13 @@ ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-cont
 | 編號 | 標題 | 狀態 | 領域 | 被修改／取代 | 強制方式 |
 |---|---|---|---|---|---|
 | [0001](0001-docs-structure.md) | 文件結構 | 採用 | 文件 | — | — |
-| [0002](0002-voice-perception-and-va.md) | 語音輸入判停與 VA 情緒記錄 | 採用 | 語音、情緒 | — | `test:scripts/test_voice_perception.py` |
-| [0003](0003-speech-emotion.md) | 語音情緒（emotion2vec）與 ASR 並行記錄 | 採用 | 語音、情緒 | — | `test:scripts/test_voice_perception.py` |
+| [0002](0002-voice-perception-and-va.md) | 語音輸入判停與 VA 情緒記錄 | 採用 | 語音、情緒 | [0008](0008-chat-voice-and-emotion-recovery.md) 第 4 條 | `test:scripts/test_voice_perception.py` |
+| [0003](0003-speech-emotion.md) | 語音情緒（emotion2vec）與 ASR 並行記錄 | 採用 | 語音、情緒 | [0008](0008-chat-voice-and-emotion-recovery.md) 第 3、4 條 | `test:scripts/test_voice_perception.py` |
 | [0004](0004-project-contract.md) | 專案契約：目標、邊界與短期上下文 | 採用 | 專案 | — | — |
-| [0005](0005-no-semantic-event-classification.md) | 不做語意事件分類，改為回覆後自由解讀 | 採用 | 情緒 | — | — |
+| [0005](0005-no-semantic-event-classification.md) | 不做語意事件分類，改為回覆後自由解讀 | 採用 | 情緒 | [0008](0008-chat-voice-and-emotion-recovery.md) 第 2、3 條 | — |
 | [0006](0006-proactive-contact-and-sleep.md) | 長時間主動找人與作息 | 採用 | 生命週期 | — | — |
 | [0007](0007-six-field-emotion.md) | 六欄情緒定義 | 採用 | 情緒 | — | — |
+| [0008](0008-chat-voice-and-emotion-recovery.md) | 先修聊天與語音，六欄由本機估算並限時恢復 | 採用 | 聊天、語音、情緒 | — | — |
 
 ## 引用寫法
 
