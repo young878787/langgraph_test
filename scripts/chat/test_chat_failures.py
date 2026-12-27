@@ -104,7 +104,7 @@ class VentTests(unittest.TestCase):
 
         full = anger("你夠了沒。我很生氣。")
         # 這時她最少說 1 句：講完一句才斷線算說完，連一句都沒講完不算。
-        one, none = (anger(sse(text, done=False)) for text in ("你夠了沒。我", "你夠了"))
+        one, none = (anger(sse(text, done=False)) for text in ("你夠了沒。我", "你夠了，我"))
         self.assertGreater(full, 0.05)
         self.assertEqual((one, none), (full, 0.0))
 
@@ -158,7 +158,7 @@ class DeadlineTests(unittest.TestCase):
         clock = FakeClock()
         start = clock.now
         state = self.dripping(clock, sse("哼，前半句", done=False), 2)
-        self.assertEqual((state["response"], state["response_outcome"]), ("哼，前半句", "partial"))
+        self.assertEqual((state["response"], state["response_outcome"]), ("哼，", "partial"))
         self.assertLessEqual(clock.now - start, 32.0)
 
 

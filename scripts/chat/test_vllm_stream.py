@@ -85,8 +85,8 @@ class VllmStreamTests(unittest.TestCase):
             with self.subTest(size=size):
                 state = self.turn({"pieces": [body[i:i + size] for i in range(0, len(body), size)]})
                 self.assertEqual((state["response"], state["response_outcome"]), (REPLY, "ok"))
-                self.assertEqual("".join(self.shown), REPLY)
-                self.assertGreater(len(self.shown), 5)
+                # 每收完一個子句送一次，不等整段，也不逐字。
+                self.assertEqual(self.shown, ["哼，", "我有在聽啦，", "你繼續說，", "我才不是特別想知道後來怎樣。"])
 
     def test_first_text_is_shown_before_the_reply_ends(self) -> None:
         early = []
@@ -129,7 +129,7 @@ class VllmStreamTests(unittest.TestCase):
 
     def test_cut_in_the_middle_keeps_what_was_shown(self) -> None:
         state = self.turn({"pieces": [sse("哼，前半句", done=False), None], "cut": True})
-        self.assertEqual((state["response"], state["response_outcome"], self.requests), ("哼，前半句", "partial", 1))
+        self.assertEqual((state["response"], state["response_outcome"], self.requests), ("哼，", "partial", 1))
         self.assertEqual(state["conversation_history"][-1]["content"], "".join(self.shown))
 
     def test_error_status(self) -> None:

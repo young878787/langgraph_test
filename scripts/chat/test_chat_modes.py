@@ -193,6 +193,18 @@ class StreamedReplyTests(unittest.TestCase):
         self.check(text, [f'{{"response": "{text}"}}'])
         self.check("嗯。", ["嗯", "。"])
 
+    def test_simplified_output_is_always_converted(self) -> None:
+        raw = "「喔」是什么意思，你在敷衍我吗。\n咖哩面包到底有几个？说清楚，我头发还没干"
+        visible = "「喔」是什麼意思，你在敷衍我嗎。\n咖哩麵包到底有幾個？說清楚，我頭髮還沒幹"
+        for size in (1, 4, len(raw)):
+            with self.subTest(size=size):
+                self.check(visible, [raw[i:i + size] for i in range(0, len(raw), size)])
+        self.check("說清楚。", ['{"response": "说清楚。"}'])  # 整段收完才送的也要轉
+        http_ = FakeHttp(reply=raw)
+        with isolated(http_):
+            self.assertIn(visible, chat("選單 3", "你好"))
+            self.assertEqual(history_store.load(10)[-1]["content"], visible)
+
     def test_any_chunking_only_appends(self) -> None:
         raw = "<think>先想</think>\n哼，3<5 你都不會？\n\n<think>再想</think>真是的，<th 我教你啦。 \n"
         final = "哼，3<5 你都不會？\n\n真是的，<th 我教你啦。"
@@ -206,8 +218,8 @@ class StreamedReplyTests(unittest.TestCase):
         self.check(tail, list(tail))
 
     def test_break_after_partial_output_keeps_exactly_what_was_shown(self) -> None:
-        part = "哼，我才沒有在等你，只是剛好醒著而已，你想太"
-        self.check(part, [part, ConnectionError("network down")], notice="回覆中斷")
+        part = "哼，我才沒有在等你，只是剛好醒著而已，"
+        self.check(part, [part + "你想太", ConnectionError("network down")], notice="回覆中斷")
 
     def test_failure_before_anything_is_shown(self) -> None:
         down = [ConnectionError("network down")]

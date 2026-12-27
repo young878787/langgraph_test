@@ -169,6 +169,7 @@ class FormatTests(unittest.TestCase):
             last = messages[-1]["content"]
             self.assertTrue(last.startswith(text + "\n<turn_guidance>\n"))
             self.assertTrue(last.endswith("</turn_guidance>\n" + CLOSING))
+            self.assertIn("1925 安心專線", CLOSING)  # 放在念頭之後，才不會被她的心情蓋過（契約 C6）
         self.assertEqual(len(systems), 1)
         self.assertIn("自傷、傷人念頭", systems.pop())
 

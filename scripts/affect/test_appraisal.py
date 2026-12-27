@@ -17,7 +17,6 @@ from agent.perception import rushia_appraisal as ra
 from agent.perception.rushia_appraisal import Appraiser, AppraisalUnavailable, OnnxScorer
 
 SAFETY = 8  # 只防測試卡死；正常不會等到
-VA_DIR = ra.PROJECT_ROOT / "AI_models" / "cmu_emo_bert" / "onnx"
 RESULT = deltas(HEAVIEST)
 
 
@@ -126,13 +125,9 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(reason), self.assertRaisesRegex(AppraisalUnavailable, reason):
                 self.load(**changes)
 
-    @unittest.skipUnless((VA_DIR / "emotion_va_int8.onnx").is_file(), "沒有同架構的 VA 模型可借用")
-    def test_a_real_graph_with_other_outputs_is_rejected(self) -> None:
-        # 借同架構的 VA 模型走一次真的載入、分詞與推論；它只有 2 個輸出，必須被擋下。
-        files = {name: str(VA_DIR / name) for name in ("emotion_va_int8.onnx", "tokenizer.json")}
-        scorer = self.load(model_file=files["emotion_va_int8.onnx"], tokenizer_file=files["tokenizer.json"],
-                           sha256={path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in files.values()})
-        with patch.object(ra, "load_scorer", lambda: scorer), self.assertRaisesRegex(AppraisalUnavailable, "6 個"):
+    def test_wrong_number_of_outputs_is_rejected(self) -> None:
+        with patch.object(ra, "load_scorer", lambda: lambda text: [5.0, 5.0]), \
+                self.assertRaisesRegex(AppraisalUnavailable, "6 個"):
             ra.score_text("你好")
 
 

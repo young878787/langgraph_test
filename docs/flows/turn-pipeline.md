@@ -62,20 +62,21 @@ flowchart TD
     Call --> Chunk["output_parser.streamable_text<br/>去掉思考區塊、扣住結尾空白"]
     Chunk --> Wrapped{"尚未送出且 may_be_wrapped"}
     Wrapped -- "是" --> Hold["先扣住，結束時用 clean_response 整理"]
-    Wrapped -- "否" --> Emit["emit 新增的文字"]
+    Wrapped -- "否" --> Emit["收完一個子句（到標點）就<br/>output_parser.to_taiwan 後 emit"]
     Hold --> End{"怎麼結束"}
     Emit --> End
     End -- "正常結束、有文字" --> Ok["✅ outcome=ok"]
-    End -- "已送出後中斷" --> Partial["⚠️ outcome=partial<br/>保留已送出的部分，不重試"]
+    End -- "已送出後中斷" --> Partial["⚠️ outcome=partial<br/>保留已送出的部分，沒收完的子句不送，不重試"]
     End -- "沒有文字" --> Again{"第 1 次、可重試、仍在首字時限內"}
     Again -- "是" --> Call
     Again -- "否" --> Failed["❌ outcome=failed、response 為空字串<br/>原因只寫 response_error"]
 ```
 
 - **歷史等於實送文字**（契約 C10）：`emit` 收到的文字串起來就是 `response`；送出後不截斷、不修正、不換台詞。
+- **一律轉成臺灣繁體**：每個子句送出前都用 OpenCC `s2tw` 轉換，顯示、歷史與存檔是同一份轉換後的文字；`raw_llm_response` 保留模型原文。`s2tw` 把輸入當成簡體，本來就正確的「不准」也會變成「不準」。
 - **失敗不說話**（契約 C15）：沒有罐頭台詞；空內容、逾時、斷線、HTTP 錯誤都是 `providers.ProviderError`。
 - 可重試：空內容、連線錯誤、沒有正常結尾、HTTP 429／500／502／503／504。最多 `response.MAX_ATTEMPTS`（2）次，不等待，共用同一時限。逾時與其他 HTTP 錯誤不重試。
-- 時限：整輪 `AgentConfig.turn_timeout_seconds`（30 秒）；第一段文字 `AgentConfig.first_text_timeout_seconds`（2.5 秒），只用於 `limits_first_text` 為 True 的 vLLM。Google 只受整輪時限。
+- 時限：整輪 `AgentConfig.turn_timeout_seconds`（30 秒）；第一段模型文字 `AgentConfig.first_text_timeout_seconds`（2.5 秒），只用於 `limits_first_text` 為 True 的 vLLM。Google 只受整輪時限。
 - vLLM 用 SSE：每次讀取前把連線的讀取逾時改成剩餘時間；收到 `[DONE]` 才算正常結束，keep-alive 不算文字。
 - `streamed` 只在文字真的分段送出時為 True。`AgentConfig.max_output_tokens`（200）只防模型停不下來；長度由念頭後的句數規則決定。
 

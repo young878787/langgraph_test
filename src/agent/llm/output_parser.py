@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 
+from opencc import OpenCC
+
 """Canonical response-output parsing helpers.
 
 Cleaning is intentionally structural: it removes reasoning/wrapper metadata but
@@ -99,3 +101,18 @@ def streamable_text(raw: str, finished: bool = False) -> str:
 def may_be_wrapped(text: str) -> bool:
     """開頭像 JSON、程式碼框或英文草稿標記，要等整段收完才能清理，不能邊收邊顯示。"""
     return bool(_WRAPPER_START.match(text))
+
+
+_TAIWAN = OpenCC("s2tw")
+_CLAUSE_END = re.compile(r"[，。！？!?；：、…～~\n]")
+
+
+def to_taiwan(text: str) -> str:
+    """一律轉成臺灣繁體（使用者 2026-12-27 決定每句都硬轉）；要整個子句一起轉，才能依前後文選字。"""
+    return _TAIWAN.convert(text)
+
+
+def complete_clauses(text: str) -> int:
+    """text 裡已經收完整的子句到第幾個字；最後一個標點之後的還沒收完。"""
+    ends = [match.end() for match in _CLAUSE_END.finditer(text)]
+    return ends[-1] if ends else 0

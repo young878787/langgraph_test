@@ -73,7 +73,7 @@ flowchart TD
 | `nodes.response` | 邊收邊送一次回覆、重試一次、歸類 ok／partial／failed | 外部 LLM |
 | `nodes.writeback` | 說出口後的緩和、最近 10 輪原文、`performance_output` | 純 |
 | `llm.providers` | `MockProvider`、`VllmProvider`、`GoogleAIStudioProvider`，共同介面只有 `stream`；`get_provider`、`validate_backend`；失敗一律拋 `ProviderError` | 外部服務 |
-| `llm.output_parser` | `clean_response`、`streamable_text`、`may_be_wrapped` | 純 |
+| `llm.output_parser` | `clean_response`、`streamable_text`、`may_be_wrapped`；`to_taiwan`（OpenCC `s2tw`）、`complete_clauses` | 純 |
 | `history_store` | 連續對話模式的原文存檔 `load`、`save`、`clear`；`write_replacing`、`set_aside` 供兩份存檔共用 | 檔案 IO |
 | `affect_store` | 連續對話模式的六欄情緒存檔 `load`、`save`、`clear` | 檔案 IO |
 | `logger` | 寫 `logs/error.log`、`logs/prompts.md` | 檔案 IO |
