@@ -146,6 +146,14 @@ class DeliveredModelTests(unittest.TestCase):
             for got, expected in zip(scorer(sample["text"]), sample["output"], strict=True):
                 self.assertAlmostEqual(got, expected, delta=1e-3, msg=sample["text"])
 
+    def test_the_longest_sentence_meets_the_deadline(self) -> None:
+        appraiser = Appraiser()
+        self.addCleanup(appraiser.close)
+        self.assertEqual(appraiser.warm_up(), "")
+        results = [appraiser.appraise("我今天真的很難過，想跟你說說話。" * 30) for _ in range(20)]
+        print(f"\n截到上限的長句 20 次：最大 {max(r.seconds for r in results) * 1000:.0f} ms")
+        self.assertEqual({r.error for r in results}, {""})
+
     def test_latency_after_warm_up(self) -> None:
         appraiser = Appraiser(timeout=SAFETY)
         self.addCleanup(appraiser.close)

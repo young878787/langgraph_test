@@ -104,7 +104,7 @@ flowchart TD
 | `perception.voice_session` | `VoiceSession`：與傳輸層無關的前端接口（`start_capture`／`feed_pcm16`／`poll_events`／`stop_capture`，事件格式沿用 cmu_chat）；每個 final 交給 `speech-emotion` 背景執行緒，結果以之後的 `speech_emotion` 事件送出，上限見 M.6（決策見 [0003](../decisions/0003-speech-emotion.md)） | 同 `asr`、背景執行緒 |
 | `perception.speech_emotion` | `OnnxScorer`、`score_audio`：一句的最後 ≤8 s 音訊 → 9 類機率、top、model_sha（emotion2vec_plus_base 自行匯出的 fp32 ONNX） | 讀 `AI_models/`、CPU 推論 |
 | `affect.cards` | 角色卡、底線、情緒卡文字；`turn_thought` 組念頭、`build_messages` 組訊息（system 每輪相同） | 純 |
-| `perception.rushia_appraisal` | `Appraiser`：單句 → 六個變化量（-2～+3），專用執行緒、`TIMEOUT_SECONDS`（0.1 秒）、同時最多 1 筆；缺檔、不符 manifest、例外、逾時都回空變化，遲到結果丟棄 | 讀 `AI_models/`、CPU 推論、背景執行緒 |
+| `perception.rushia_appraisal` | `Appraiser`：單句 → 六個變化量（-2～+3），專用執行緒、`TIMEOUT_SECONDS`（0.3 秒）、同時最多 1 筆；缺檔、不符 manifest、例外、逾時都回空變化，遲到結果丟棄 | 讀 `AI_models/`、CPU 推論、背景執行緒 |
 | `perception.va_emotion` | `OnnxScorer`、`score_text`：單句 → (V, A, model_sha)，clip 到 1～9（移植自 cmu_chat `emotion.py` 的 scorer） | 讀 `AI_models/`、CPU 推論 |
 
 ### M.2 已無呼叫者或未接線的項目

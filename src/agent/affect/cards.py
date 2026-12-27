@@ -79,8 +79,9 @@ def _feeling(expression: Expression) -> str:
 
 def turn_thought(expression: Expression) -> str:
     """這一輪的念頭：最多四句敘事，不含數值與欄位名。"""
-    return (_feeling(expression) + (BREAKING_CARD if expression.breaking else "")
-            + MASKING_CARDS[expression.masking] + WANTS_CARDS[expression.wants])
+    # 剛過破防門檻時嘴硬還是「高」，但「藏不住了」和「先硬一下」互相矛盾，所以破防時不放後者。
+    masking = "" if expression.breaking and expression.masking == HIGH else MASKING_CARDS[expression.masking]
+    return _feeling(expression) + (BREAKING_CARD if expression.breaking else "") + masking + WANTS_CARDS[expression.wants]
 
 
 def turn_request(user_text: str, expression: Expression) -> str:

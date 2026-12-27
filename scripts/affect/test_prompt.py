@@ -134,6 +134,12 @@ class ThoughtTests(unittest.TestCase):
         self.assert_thought(state(wants=0.1, sad_or_hurt=0.7, genuinely_angry=0.75),
                             "生氣強烈", "難過強烈", "並列", "破防", "坦率", "意願低")
 
+    def test_just_past_the_limit_she_no_longer_acts_tough(self) -> None:
+        affect = state(masking=0.8, sad_or_hurt=0.71)
+        self.assertEqual((express(affect).breaking, express(affect).masking), (True, HIGH))
+        self.assert_thought(affect, "難過強烈", "破防")
+        self.assert_thought(state(masking=0.8, sad_or_hurt=0.69), "難過強烈", "嘴硬")
+
     def test_masking_and_wants(self) -> None:
         self.assert_thought(state(masking=0.2), "平靜", "坦率")
         self.assert_thought(state(masking=0.8), "平靜", "嘴硬")

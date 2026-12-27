@@ -27,7 +27,7 @@ MANIFEST_FILE = "manifest.json"
 SOURCE = "lineM1-s0"
 INTRA_OP_THREADS = 4
 MAX_LENGTH = 256
-TIMEOUT_SECONDS = 0.1
+TIMEOUT_SECONDS = 0.3  # a sentence cut at MAX_LENGTH takes about 0.25 s; typical ones 0.03 s
 FIELD_NAMES = tuple(f.name for f in FIELDS)
 
 
