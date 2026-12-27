@@ -401,6 +401,8 @@ def _run_judge(outputs: list[str], scorer) -> dict:
     def scored_before_judge_returns(text: str):
         future = start_va(text)
         wait([future], timeout=5)
+        with judge._VA_SLOT:  # 名額在結果出來之後才歸還；等到歸還，下一次呼叫才不會被略過
+            pass
         return future
 
     # VA 不等人，沒算完就略過；這裡固定讓它先算完，才能比對分數。
