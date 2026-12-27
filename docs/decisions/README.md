@@ -14,6 +14,7 @@ ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-cont
 | [0004](0004-project-contract.md) | 專案契約：目標、邊界與短期上下文 | 採用 | 專案 | — | — |
 | [0005](0005-no-semantic-event-classification.md) | 不做語意事件分類，改為回覆後自由解讀 | 採用 | 情緒 | — | — |
 | [0006](0006-proactive-contact-and-sleep.md) | 長時間主動找人與作息 | 採用 | 生命週期 | — | — |
+| [0007](0007-six-field-emotion.md) | 六欄情緒定義 | 採用 | 情緒 | — | — |
 
 ## 引用寫法
 
