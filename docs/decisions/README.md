@@ -17,6 +17,7 @@ ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-cont
 | [0007](0007-six-field-emotion.md) | 六欄情緒定義 | 採用 | 情緒 | — | — |
 | [0008](0008-chat-voice-and-emotion-recovery.md) | 先修聊天與語音，六欄由本機估算並限時恢復 | 採用 | 聊天、語音、情緒 | — | — |
 | [0009](0009-six-field-emotion-engine.md) | 六欄情緒引擎接入聊天 | 採用 | 情緒、聊天 | — | `test:scripts/affect/test_engine.py`、`test:scripts/affect/test_prompt.py` |
+| [0010](0010-dialogue-life.md) | 對話、生命週期與追蹤 | 採用 | 聊天、記憶 | — | `test:scripts/runtime/test_events.py` |
 
 ## 引用寫法
 

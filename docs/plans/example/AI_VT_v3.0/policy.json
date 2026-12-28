@@ -1,0 +1,20 @@
+{
+  "version": "3.0.0",
+  "persona": "assertive",
+  "allow_floor_seizure": true,
+  "floor": {
+    "partial_ms": 200, "duck_db": -3, "hold_ms": 300, "end_p": 0.78, "keep_p": 0.42,
+    "end_gap_ms": 320, "end_gap_max_ms": 900, "l1_gap_ms": 300, "l1_cool_ms": 6000,
+    "l2_min": 0.72, "l2_collision_ms": 500, "l2_cool_ms": 15000,
+    "l3_min": 0.82, "l3_max_ms": 2600, "l3_overlap_ms": 900,
+    "l3_cool_ms": 120000, "l3_per_10m": 2, "l3_gain_db": 0,
+    "pending_ttl_ms": 12000, "stop_target_ms": 200
+  },
+  "life": {
+    "heartbeat_ms": 500, "candidate_ms": 8000, "quiet_ms": 45000,
+    "idle_ms": 600000, "social_gap_ms": 45000, "social_per_10m": 3,
+    "min_score": 0.60, "no_reply_ms": 20000, "checkpoint_ms": 120000,
+    "contact_single_ms": 3500, "contact_segment_ms": 180000,
+    "topic_half_hours": 72, "lore_hours": 48, "quiet_local": ["22:00","08:00"]
+  }
+}
