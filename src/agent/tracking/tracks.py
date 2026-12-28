@@ -44,6 +44,13 @@ def update(tracks, changes, lines):
             )
         except (TypeError, ValueError, OverflowError, OSError):
             continue
+        if (
+            old
+            and old["status"] == status
+            and old["what"] == what
+            and old["ask_after"] == after
+        ):
+            continue
         record = dict(
             what=what,
             quote=quote,
