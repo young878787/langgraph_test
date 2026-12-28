@@ -19,7 +19,7 @@ from agent.graph import build_graph, new_state
 from agent.llm.providers import validate_backend
 from agent.logger import init_logs, log_error, log_prompt
 from agent.perception import rushia_appraisal
-from agent.scenarios import CONTINUOUS_SCENARIO
+from agent.scenarios import CASES
 
 
 class _ReplyView:
@@ -94,17 +94,18 @@ def _run_turn(graph, view: _ReplyView, state: dict, user_input: str, turn: int) 
 
 
 def scripted_validation():
-    """照 CONTINUOUS_SCENARIO 自動聊一遍；不讀寫存檔。"""
+    """照長情境 L1 自動聊一遍；不讀寫存檔。"""
     config = AgentConfig()
     print("\n" + "=" * 70)
-    print(f"🎬 連續場景驗證（{len(CONTINUOUS_SCENARIO)} 輪）")
+    print("等待、重啟與插入訊息尚未支援，略過")
+    print(f"🎬 連續場景驗證（{len(CASES['L1'])} 輪）")
     print("=" * 70)
     print(_settings_line(config))
     _warm_up()
     view = _ReplyView()
     graph = build_graph(config, view.emit)
     state = new_state(config)
-    for turn, user_input in enumerate(CONTINUOUS_SCENARIO, 1):
+    for turn, user_input in enumerate(CASES["L1"], 1):
         print(f"\n🧑 你: {user_input}", end="")
         try:
             state = _run_turn(graph, view, state, user_input, turn)

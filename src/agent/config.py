@@ -23,4 +23,4 @@ class AgentConfig:
     # 只防模型停不下來；長度由提示詞的句數規則決定（最多 4 句，每句 30 字）。
     max_output_tokens: int = 200
     memory_enabled: bool = True
-    max_history_turns: int = 10
+    max_history_turns: int = 20

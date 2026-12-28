@@ -52,13 +52,13 @@ def expected(first: int, last: int) -> list[dict]:
 
 
 class HistoryWindowTests(unittest.TestCase):
-    def test_memory_mode_sends_only_the_last_ten_turns_and_never_summarises(self) -> None:
-        for count in (9, 10, 11, 21):
+    def test_memory_mode_sends_only_the_last_twenty_turns_and_never_summarises(self) -> None:
+        for count in (9, 10, 11, 19, 20, 21):
             with self.subTest(turns=count):
                 http_ = FakeHttp(reply=numbered_replies)
                 with isolated(http_):
                     chat("選單 3", *turns(count), "最後一句問話")
-                self.assertEqual(sent_history(http_.payloads[-1]), expected(max(1, count - 9), count))
+                self.assertEqual(sent_history(http_.payloads[-1]), expected(max(1, count - 19), count))
                 self.assertEqual(len(http_.payloads), count + 1)  # 每輪只有回覆這一次呼叫
 
     def test_menu_2_really_has_no_memory(self) -> None:
@@ -75,11 +75,11 @@ class RestartTests(unittest.TestCase):
     def test_restart_continues_and_menu_2_does_not_see_it(self) -> None:
         http_ = FakeHttp(reply=numbered_replies)
         with isolated(http_):
-            chat("選單 3", *turns(11))
+            chat("選單 3", *turns(21))
             chat("選單 2", "選單二的問話")
             self.assertEqual(sent_history(http_.payloads[-1]), [])
             chat("選單 3", "重啟後的問話")
-        self.assertEqual(sent_history(http_.payloads[-1]), expected(2, 11))
+        self.assertEqual(sent_history(http_.payloads[-1]), expected(2, 21))
 
     def test_reset_forgets_now_and_after_restart(self) -> None:
         http_ = FakeHttp(reply=numbered_replies)
@@ -324,7 +324,7 @@ class SavedAffectTests(unittest.TestCase):
                     self.shift_saved_time(-hours * 3600)
                     chat("選單 3", "嗨")
                 self.assertEqual("胸口發燙" in self.thought(http_), still_upset)
-                self.assertEqual("心情平平的" in self.thought(http_), not still_upset)
+                self.assertEqual("這會兒精神很好" in self.thought(http_), not still_upset)
 
     def test_unanswered_turn_still_hurts(self) -> None:
         http_ = FakeHttp(reply=b"")
@@ -339,11 +339,11 @@ class SavedAffectTests(unittest.TestCase):
         http_ = FakeHttp()
         with isolated(http_, appraiser=FakeAppraiser(self.MOODS)):
             chat("選單 3", "滾", "滾", "reset", "嗨")
-            self.assertIn("心情平平的", self.thought(http_))
+            self.assertIn("這會兒精神很好", self.thought(http_))
             chat("選單 3", "滾", "滾", "reset")
             self.assertFalse(affect_store.AFFECT_PATH.exists())
             chat("選單 3", "嗨")
-        self.assertIn("心情平平的", self.thought(http_))
+        self.assertIn("這會兒精神很好", self.thought(http_))
 
     def test_menu_2_does_not_read_or_write_the_mood(self) -> None:
         http_ = FakeHttp()
@@ -352,7 +352,7 @@ class SavedAffectTests(unittest.TestCase):
             before = affect_store.AFFECT_PATH.read_bytes()
             chat("選單 2", "嗨")
             self.assertEqual(affect_store.AFFECT_PATH.read_bytes(), before)
-        self.assertIn("心情平平的", self.thought(http_))
+        self.assertIn("這會兒精神很好", self.thought(http_))
 
     def test_damaged_mood_starts_over_and_keeps_the_history(self) -> None:
         good = {"version": 1, "at": 0.0, "levels": {},
@@ -378,7 +378,7 @@ class SavedAffectTests(unittest.TestCase):
                     self.assertIsNotNone(affect_store.load())
                 self.assertIn("情緒存檔損壞", out)
                 self.assertEqual(kept, [content])
-                self.assertIn("心情平平的", self.thought(http_))
+                self.assertIn("這會兒精神很好", self.thought(http_))
                 self.assertEqual(len(sent_history(http_.payloads[-1])), 2)
 
     def test_clock_set_back_does_not_freeze_her(self) -> None:
@@ -397,7 +397,7 @@ class SavedAffectTests(unittest.TestCase):
             out = chat("選單 3", "滾")
         self.assertIn("六欄情緒模型無法使用", out)
         self.assertIn(REPLY, out)
-        self.assertIn("心情平平的", self.thought(http_))
+        self.assertIn("這會兒精神很好", self.thought(http_))
 
 
 class ScriptedValidationTests(unittest.TestCase):

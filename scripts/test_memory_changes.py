@@ -2,7 +2,7 @@
 
 2026-12-27 摘要退場時由舊的七項摘要測試改寫，逐項對應（舊 → 新）：
 1. clean_summary_output → 沒有摘要文字要清理；改驗原文一字不改（test_text_is_kept_verbatim）
-2. validate_summary → 沒有摘要要把關；改驗 state 與提示詞都沒有長期記憶（test_no_long_term_memory_anywhere）
+2. validate_summary → 沒有摘要要把關；改驗 state 與提示詞都禁止摘要（test_tracking_without_summary）
 3. build_structured_fallback → 「討厭青椒、拒絕懲罰」不再靠備援摘要保存；改驗原文直接送給模型（test_facts_reach_the_model_as_raw_text）
 4. summarize_worker_rejects_mechanical_summary → 呼叫失敗不得改寫記憶（test_failed_call_does_not_change_memory）
 5. summarize_worker_preserves_summary_without_extra_calls → 沒有額外呼叫（test_no_extra_calls_at_any_length）
@@ -51,7 +51,7 @@ def test_text_is_kept_verbatim() -> None:
     )
 
 
-def test_no_long_term_memory_anywhere() -> None:
+def test_tracking_without_summary() -> None:
     http_ = FakeHttp()
     with isolated(http_):
         state = new_state(AgentConfig())
@@ -110,9 +110,9 @@ def test_limit_follows_passed_config_and_survives_restart() -> None:
 
 def test_only_the_oldest_turns_are_dropped() -> None:
     state = None
-    for i in range(1, 13):
+    for i in range(1, 23):
         state = turn(f"第{i}句問話", f"第{i}句回覆內容", state)
-        assert_equal(state["conversation_history"], history(i)[-20:], f"turn {i} should keep the last ten turns")
+        assert_equal(state["conversation_history"], history(i)[-40:], f"turn {i} should keep the last twenty turns")
 
 
 def main() -> None:
