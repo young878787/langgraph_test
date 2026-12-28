@@ -45,7 +45,7 @@ class _Reply:
 
 
 def generate_response(
-    state: AgentState, config: AgentConfig, emit: Callable[[str], None] | None = None
+    state: AgentState, config: AgentConfig, emit: Callable[[str], None] | None = None, provider: LLMProvider | None = None
 ) -> AgentState:
     """產生一次回覆。
 
@@ -56,7 +56,7 @@ def generate_response(
     expression = state["expression"]
     history = state["conversation_history"] if state.get("memory_enabled") else []
     messages = build_messages(state["user_input"], history, expression, state.get("memory",""), state.get("scene",""))
-    provider = get_provider(config)
+    provider = provider or get_provider(config)
     started = time.monotonic()
     finish_by = started + config.turn_timeout_seconds
     first_text_by = started + config.first_text_timeout_seconds if provider.limits_first_text else finish_by

@@ -1,4 +1,6 @@
 from __future__ import annotations
+import asyncio
+import logging
 import sys
 import io
 import time
@@ -20,6 +22,8 @@ from agent.llm.providers import validate_backend
 from agent.logger import init_logs, log_error, log_prompt
 from agent.perception import rushia_appraisal
 from agent.scenarios import CASES
+from agent.runtime.replay import replay
+from agent.runtime.loop import Loop, Session
 
 
 class _ReplyView:
@@ -94,24 +98,10 @@ def _run_turn(graph, view: _ReplyView, state: dict, user_input: str, turn: int) 
 
 
 def scripted_validation():
-    """照長情境 L1 自動聊一遍；不讀寫存檔。"""
-    config = AgentConfig()
-    print("\n" + "=" * 70)
-    print("等待、重啟與插入訊息尚未支援，略過")
-    print(f"🎬 連續場景驗證（{len(CASES['L1'])} 輪）")
-    print("=" * 70)
-    print(_settings_line(config))
+    """逐題模擬時間，不讀寫正式存檔。"""
     _warm_up()
-    view = _ReplyView()
-    graph = build_graph(config, view.emit)
-    state = new_state(config)
-    for turn, user_input in enumerate(CASES["L1"], 1):
-        print(f"\n🧑 你: {user_input}", end="")
-        try:
-            state = _run_turn(graph, view, state, user_input, turn)
-        except Exception as e:
-            log_error(module="main", function="scripted_validation", error=e, context={"turn": turn})
-            print(f"\n❌ 錯誤: {e}")
+    if not replay(CASES,real=True):
+        print("部分情境未通過，請檢查上方 FAIL。")
 
 
 def _load_saved(config: AgentConfig) -> tuple[dict, dict]:
@@ -163,6 +153,23 @@ def _print_history(state: dict) -> None:
         print(f"  {i:>2}. {role}: {content[:70]}{'...' if len(content) > 70 else ''}")
 
 
+async def _console(session):
+    loop=Loop(session)
+    async def read():
+        while True:
+            try:
+                text=(await asyncio.to_thread(input,"\n🧑 你: ")).strip()
+            except (EOFError,KeyboardInterrupt):
+                text="quit"
+            if text:
+                await loop.submit(text)
+                if text.lower() in ("quit","exit"):
+                    return
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(read())
+        await loop.run()
+
+
 def chat(memory: bool):
     """memory：記得最近的對話，並在重新啟動後接回對話與情緒；否則每句獨立，不讀寫存檔。"""
     config = AgentConfig()
@@ -170,7 +177,7 @@ def chat(memory: bool):
     print("\n" + "=" * 70)
     if memory:
         print("💬 連續對話模式：記得最近的對話，重新啟動後接著聊；存檔在 data/")
-        print("提示：'quit' 或 'exit' 離開 | 'reset' 清除對話與情緒 | 'hist' 顯示歷史")
+        print("提示：'quit' 或 'exit' 離開 | 'reset' 全部清除 | 'tracks' 列出追蹤 | 'forget <編號>' 刪除 | 'hist' 顯示歷史")
     else:
         print("💬 互動式聊天模式（每句獨立，不記得前面的對話）")
         print("提示：'quit' 或 'exit' 離開")
@@ -181,6 +188,15 @@ def chat(memory: bool):
     state, writable = _load_saved(config) if memory else (new_state(config), {})
     view = _ReplyView()
     graph = build_graph(config, view.emit)
+    if memory:
+        session=Session(config,state,lambda current,text,index:_run_turn(graph,view,current,text,index),
+                        lambda current:_save(current,writable),_print_history)
+        try:
+            asyncio.run(_console(session))
+        except KeyboardInterrupt:
+            pass
+        print(f"\n📊 對話結束，共 {session.turn} 輪。")
+        return
     turn = 0
     while True:
         try:
@@ -190,19 +206,8 @@ def chat(memory: bool):
                 continue
             if command in ("quit", "exit"):
                 break
-            if memory and command == "reset":
-                history_store.clear()
-                affect_store.clear()
-                state, writable, turn = new_state(config), {"對話": True, "情緒": True}, 0
-                print("🔄 對話與情緒都已清除，回到初始狀態。")
-                continue
-            if memory and command == "hist":
-                _print_history(state)
-                continue
             turn += 1
             state = _run_turn(graph, view, state, user_input, turn)
-            if memory:
-                _save(state, writable)
         except KeyboardInterrupt:
             break
         except Exception as e:
@@ -213,6 +218,7 @@ def chat(memory: bool):
 
 def main():
     init_logs()
+    logging.basicConfig(filename=project_root/"logs"/"life.log",filemode="w",level=logging.INFO,encoding="utf8")
     print("📝 日誌系統已初始化 (logs/error.log, logs/prompts.md)")
 
     try:

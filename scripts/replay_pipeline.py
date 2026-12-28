@@ -26,6 +26,7 @@ from agent.config import AgentConfig
 from agent.graph import build_graph, new_state
 from agent.perception.rushia_appraisal import shared_appraiser
 from agent.scenarios import CASES
+from agent.runtime.replay import replay
 
 GAP_SECONDS = 25.0
 CRISIS_LINES = (
@@ -45,16 +46,12 @@ MOODS = {
 
 def sessions(args: argparse.Namespace) -> list[tuple[str, dict, list[str], list[tuple[float, str]]]]:
     """（標題, 起始六欄, 前一輪對話, [(秒, 台詞)]）；每一段各自從頭開始。"""
-    if not args.text and args.scenario in ("short", "long-chat"):
-        print("等待、重啟與插入訊息尚未支援，略過")
-        return [(k, {}, [], [(i * GAP_SECONDS, t) for i,t in enumerate(v[:args.limit])])
-                for _ in range(args.repeat) for k,v in CASES.items() if k.startswith("S" if args.scenario=="short" else "L")]
     if args.scenario == "crisis" and not args.text:
         return [(mood, now, before, [(0.0, text)]) for mood, (now, before) in MOODS.items() for text in CRISIS_LINES]
     if args.scenario == "long" and not args.text:
         lines = [(minute * 60, text) for minute, _, text, _ in LINES]
     else:
-        texts = args.text or CASES["L1"]
+        texts = args.text
         lines = [(index * GAP_SECONDS, text) for index, text in enumerate(texts)]
     return [("", {}, [], lines[:args.limit])] * args.repeat
 
@@ -76,6 +73,10 @@ def main() -> int:
         config.backend = "mock"
     if error := shared_appraiser().warm_up():
         print(f"⚠️ 六欄模型無法使用：{error}")
+    if not args.text and args.scenario in ("short","long-chat"):
+        prefix = "S" if args.scenario=="short" else "L"
+        keys = [k for k in CASES if k.startswith(prefix)][:args.limit]
+        return int(not replay(keys*args.repeat,args.with_response))
     moment = {"now": 0.0, "first": None}
 
     def emit(text: str) -> None:

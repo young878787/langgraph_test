@@ -14,7 +14,7 @@ from agent.state import AgentState
 
 
 def build_graph(config: AgentConfig | None = None, emit: Callable[[str], None] | None = None,
-                appraiser: Appraiser | None = None, clock: Callable[[], float] = time.time):
+                appraiser: Appraiser | None = None, clock: Callable[[], float] = time.time, provider=None):
     """emit：每段要給使用者看的文字產生時呼叫，在寫入歷史之前；None 表示不需要即時顯示。
 
     clock 是情緒消退用的真實時間（秒），要能跨重啟比較，所以不用 monotonic。
@@ -24,7 +24,7 @@ def build_graph(config: AgentConfig | None = None, emit: Callable[[str], None] |
     graph = StateGraph(AgentState)
 
     graph.add_node("appraise", lambda state: appraise(state, appraiser, clock()))
-    graph.add_node("respond", lambda state: generate_response(state, config, emit))
+    graph.add_node("respond", lambda state: generate_response(state, config, emit, provider))
     graph.add_node("writeback", lambda state: writeback(state, config))
 
     graph.set_entry_point("appraise")

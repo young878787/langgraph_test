@@ -24,3 +24,5 @@ class AgentConfig:
     max_output_tokens: int = 200
     memory_enabled: bool = True
     max_history_turns: int = 20
+    sleep_hour: int = 23
+    wake_hour: int = 7
