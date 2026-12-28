@@ -251,6 +251,22 @@ class Session:
             for t in self.tracks
         ):
             restriction = "對方未重提的話題已結案。若對方只打招呼，這次只回一句全新的招呼，禁止追問或提起任何舊事。"
+        previous = self.life.last_interaction
+        if (
+            previous is not None
+            and at - previous >= 3 * 3600
+            and not (items and due(items[0], at))
+        ):
+            context = (
+                f"相隔 {int((at - previous) // 3600)} 小時後重新碰面，露西亞剛在{self.life.scenes[-1]}。"
+                if self.life.scenes and not self.life.asleep
+                else self.scene()
+            )
+            restriction = (
+                "這是全新的對話。對方只是問候時，以同樣的問候開頭，接著只聊露西亞自己現在做的事，用陳述句。"
+                "例如對方說「嗨」，露西亞可以說「嗨，我剛在整理書架，翻到一本好有趣的書。」"
+                "不提對方之前的經歷或身體狀況。若對方直接提問，照實回答。"
+            )
         request = {
             **self.state,
             "memory": memory(items, at),

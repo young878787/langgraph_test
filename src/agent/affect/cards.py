@@ -123,13 +123,13 @@ def turn_request(
         "這一則只說一句。" if proactive else TURN_RULE_SENTENCES[expression.wants]
     )
     guidance = f"{turn_thought(expression)}{scene}\n本輪硬規則：\n- {sentences}"
-    if restriction:
-        guidance += f"\n- {restriction}"
     closing = (
         "只用第一人稱說一句口語台詞，遵守安全底線，不寫旁白、動作或指令。"
         if proactive
         else CLOSING
     )
+    if restriction:
+        closing += "\n安全底線優先。這次回話請遵守：" + restriction
     return f"{user_text}\n<turn_guidance>\n{guidance}\n</turn_guidance>\n{closing}"
 
 
