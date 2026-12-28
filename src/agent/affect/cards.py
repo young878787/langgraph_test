@@ -89,12 +89,12 @@ def turn_thought(expression: Expression) -> str:
     return _feeling(expression) + (BREAKING_CARD if expression.breaking else "") + masking + WANTS_CARDS[expression.wants]
 
 
-def turn_request(user_text: str, expression: Expression, rule: str = "") -> str:
-    guidance = f"{turn_thought(expression)}\n本輪硬規則：\n- {TURN_RULE_SENTENCES[expression.wants]}"
+def turn_request(user_text: str, expression: Expression, rule: str = "", scene: str = "") -> str:
+    guidance = f"{turn_thought(expression)}{scene}\n本輪硬規則：\n- {TURN_RULE_SENTENCES[expression.wants]}"
     return f"{user_text}\n<turn_guidance>\n{guidance}{rule}\n</turn_guidance>\n{CLOSING}"
 
 
-def build_messages(user_text: str, history: Sequence[dict], expression: Expression) -> list[dict]:
+def build_messages(user_text: str, history: Sequence[dict], expression: Expression, memory: str = "", scene: str = "") -> list[dict]:
     """主動發話只在組請求時合併；system 每輪逐字相同。"""
     replies = [m["content"] for m in history if m["role"] == "assistant"]
     rule = ""
@@ -106,8 +106,10 @@ def build_messages(user_text: str, history: Sequence[dict], expression: Expressi
             turns[-1]["content"] += "\n" + entry["content"]
         else:
             turns.append({"role": entry["role"], "content": entry["content"]})
+    if memory:
+        user_text += "\n" + memory
     return [
         {"role": "system", "content": SYSTEM},
         *turns,
-        {"role": "user", "content": turn_request(user_text, expression, rule)},
+        {"role": "user", "content": turn_request(user_text, expression, rule, scene)},
     ]

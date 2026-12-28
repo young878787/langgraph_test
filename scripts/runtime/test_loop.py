@@ -16,7 +16,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             session.deliver = AsyncMock()
             sent = []
 
-            async def due(phase=phase,loop=loop):
+            async def due(phase=phase, loop=loop):
                 if phase == "ready":
                     pending = asyncio.create_task(loop.submit("a"))
                     self.assertFalse(pending.done())
@@ -24,7 +24,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                 await loop.submit("a")
                 await asyncio.Event().wait()
 
-            async def handle(text,loop=loop,sent=sent):
+            async def handle(text, loop=loop, sent=sent):
                 if text == "a":
                     await loop.submit("b")
                     await loop.submit("quit")

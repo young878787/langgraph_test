@@ -11,6 +11,8 @@ ResponseOutcome = Literal["ok", "partial", "failed"]
 
 class AgentState(TypedDict, total=False):
     user_input: str
+    memory: str
+    scene: str
     memory_enabled: bool
     conversation_history: List[Dict[str, str]]
     # 她唯一的一份情緒狀態（契約 C1）；affect_levels 是上一輪各欄的級別，供詞卡緩衝使用

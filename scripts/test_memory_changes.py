@@ -55,9 +55,11 @@ def test_tracking_without_summary() -> None:
     http_ = FakeHttp()
     with isolated(http_):
         state = new_state(AgentConfig())
+        state["memory"] = "<memory>明天面試</memory>"
         for i in range(12):
             state["user_input"] = f"第{i}句"
             state = build_graph(AgentConfig()).invoke(state)
+    assert_equal("<memory>明天面試</memory>" in str(http_.payloads[-1]), True, "allow verified tracks")
     leftovers = {"memory_summary_buffer", "long_term_memory", "pending_summary"} & set(state)
     assert_equal(leftovers, set(), "state should not carry summary fields")
     assert_equal("長期記憶" in str(http_.payloads), False, "no request should mention long-term memory")

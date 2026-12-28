@@ -55,7 +55,7 @@ def generate_response(
     """
     expression = state["expression"]
     history = state["conversation_history"] if state.get("memory_enabled") else []
-    messages = build_messages(state["user_input"], history, expression)
+    messages = build_messages(state["user_input"], history, expression, state.get("memory",""), state.get("scene",""))
     provider = get_provider(config)
     started = time.monotonic()
     finish_by = started + config.turn_timeout_seconds
@@ -79,11 +79,11 @@ def generate_response(
         "response_outcome": "failed" if not reply.text else "partial" if error else "ok",
         "response_error": error,
         "raw_llm_response": reply.raw,
-        "thought": turn_thought(expression),
+        "thought": turn_thought(expression) + state.get("scene",""),
         "llm_backend": type(provider).__name__,
         "llm_model": model_name(config),
         "llm_attempts": attempts,
         "temperature": expression.temperature,
         "streamed": reply.pieces > 1,
-        "provider_history_count": len(history),
+        "provider_history_count": len(messages)-2,
     }
