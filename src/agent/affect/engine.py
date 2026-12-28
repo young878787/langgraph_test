@@ -1,6 +1,6 @@
 """情緒引擎：六欄變化的累積、消退、互相壓低與破防。純計算，時間由參數傳入，不認得任何情緒名稱。
 
-設計見 docs/plans/active/2026-12-24-rushia-six-field-emotion.md 第 1.2 節。
+設計見 docs/plans/completed/2026-12-24-rushia-six-field-emotion.md 第 1.2 節。
 """
 
 from __future__ import annotations

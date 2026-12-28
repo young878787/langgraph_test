@@ -1,7 +1,7 @@
 """Six feeling changes (-2 to +3) one user sentence causes in Rushia (rushia emotion model, ONNX on CPU).
 
 The model is trained and exported in cmu_emo_bert (fp32: INT8 lost too much accuracy); the manifest.json format is in
-docs/plans/active/2026-12-25-rushia-emotion-model.md section 3. The scores are changes, not her state: agent.affect
+docs/plans/completed/2026-12-25-rushia-emotion-model.md section 3. The scores are changes, not her state: agent.affect
 turns them into state. Any failure means "no changes this turn", so the caller only applies the passage of time.
 """
 

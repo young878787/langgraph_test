@@ -49,7 +49,7 @@ flowchart TD
 ```
 
 - `affect_levels` 是上一輪各欄的級別，讓詞卡在門檻附近不會來回跳。
-- 公式與門檻見[六欄計畫 §1.2～§1.3](../plans/active/2026-12-24-rushia-six-field-emotion.md)；數值不進提示詞。
+- 公式與門檻見[六欄計畫 §1.2～§1.3](../plans/completed/2026-12-24-rushia-six-field-emotion.md)；數值不進提示詞。
 
 ## F. respond：產生回覆
 

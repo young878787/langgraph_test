@@ -117,7 +117,7 @@ flowchart TD
 | `data/affect_state.json`（不進版控） | `affect_store.save` | 選單 3 的六欄、底色層、時間與級別；`reset` 會刪除 |
 | 遠端 vLLM（OpenAI 相容 `/v1/chat/completions`） | `providers.VllmProvider` | `urllib` 直連、SSE 串流；時限與重試見 [turn-pipeline F](turn-pipeline.md) |
 | Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 串流；逾時取本輪剩餘時間，伺服器端期限（`X-Server-Timeout`）最少 10 秒。SDK 的逾時只限單次讀取 |
-| `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`rushia_emotion/`（六欄 fp32，見[交接頁](../plans/active/2026-12-25-rushia-emotion-model.md)）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
+| `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`rushia_emotion/`（六欄 fp32，見[交接頁](../plans/completed/2026-12-25-rushia-emotion-model.md)）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
 
 ### M.5 手動測試腳本（`scripts/`）
 

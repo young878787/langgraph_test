@@ -2,7 +2,7 @@
 
 - 狀態：採用
 - 日期：2026-12-25
-- 來源：[計畫書](../plans/active/2026-12-24-rushia-six-field-emotion.md)；使用者 2026-12-24、2026-12-25 的決定；現行要求見 [專案契約](../guides/project-contract.md) 2、4.1
+- 來源：[計畫書](../plans/completed/2026-12-24-rushia-six-field-emotion.md)；使用者 2026-12-24、2026-12-25 的決定；現行要求見 [專案契約](../guides/project-contract.md) 2、4.1
 
 ## 背景
 

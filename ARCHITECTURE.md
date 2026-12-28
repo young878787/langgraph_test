@@ -1,3 +1,22 @@
 # 架構
 
-<模組職責、分層、效能目標；計畫結案時同步>
+目標與邊界見[專案契約](docs/guides/project-contract.md)；本頁只列分層，流程與模組細節見 [docs/flows](docs/flows/README.md)。
+
+## 分層
+
+| 層 | 位置 | 職責 |
+|---|---|---|
+| 入口 | `main.py`、`scripts/replay_pipeline.py` | 選單、顯示、存檔、紀錄、重播 |
+| 圖 | `src/agent/graph.py`、`src/agent/nodes/` | `appraise → respond → writeback`，一輪 1 次回覆 LLM |
+| 情緒引擎 | `src/agent/affect/` | 六欄的累積、消退、破防、表達與提示詞；純計算 |
+| 本機感知 | `src/agent/perception/` | 六欄推論；語音辨識、判停、語音情緒（尚未接前端） |
+| LLM | `src/agent/llm/` | vLLM／Google／mock 串流與輸出整理 |
+
+`affect` 不依賴 `nodes`、`llm`、`perception`。
+
+## 效能目標
+
+| 指標 | 目標 | 現況 |
+|---|---|---|
+| 文字首字 | P95 < 3 秒 | 2.11 秒（2026-12-27，真 vLLM 58 輪） |
+| 首段聲音 | < 2 秒（契約） | TTS 尚未接上 |

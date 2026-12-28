@@ -2,7 +2,7 @@
 
 - 狀態：採用（修改 [0002](0002-voice-perception-and-va.md) 第 4 條、[0003](0003-speech-emotion.md) 第 3、4 條、[0005](0005-no-semantic-event-classification.md) 第 2、3 條）
 - 日期：2026-12-27
-- 來源：[專案審查與修復計畫](../plans/completed/2026-12-27-rushia-project-review.md) §5、[六欄計畫](../plans/active/2026-12-24-rushia-six-field-emotion.md) §6；使用者 2026-12-27 確認
+- 來源：[專案審查與修復計畫](../plans/completed/2026-12-27-rushia-project-review.md) §5、[六欄計畫](../plans/completed/2026-12-24-rushia-six-field-emotion.md) §6；使用者 2026-12-27 確認
 
 ## 背景
 

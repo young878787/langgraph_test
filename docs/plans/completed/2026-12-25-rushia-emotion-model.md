@@ -1,6 +1,6 @@
 # Rushia 情緒模型：交接頁
 
-狀態：**訓練暫停；`lineM1-s0` 已於 2026-12-27 交付 fp32**，見 §6。[聊天與語音修復](../completed/2026-12-27-rushia-project-review.md)已於 2026-12-27 結案，接著驗六欄。保留 12/25 訓練端獨立分工，接受現成 `lineM1-s0` 的準確度，不重訓。第一階段不呼叫真實 LLM。
+狀態：**已結案（2026-12-28）**：`lineM1-s0` 已於 2026-12-27 交付 fp32（§6）並接入聊天；訓練維持暫停，準確度未達標、使用者接受現況。決策見 [ADR 0009](../../decisions/0009-six-field-emotion-engine.md)。使用者 2026-12-28 要求結案。[聊天與語音修復](2026-12-27-rushia-project-review.md)已於 2026-12-27 結案。保留 12/25 訓練端獨立分工，不重訓。第一階段不呼叫真實 LLM。
 
 **本頁只負責連結與交接，不重複訓練細節。** 訓練資料與訓練結果以[訓練計畫](file:///D:/cmu_emo_bert/docs/plans/active/2026-12-25-rushia-emotion-model.md)為準。現有模型接收條件見本頁 §3，執行順序依 [ADR 0008](../../decisions/0008-chat-voice-and-emotion-recovery.md)。涉及 C2、C15、C18、C19。
 

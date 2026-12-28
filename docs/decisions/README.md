@@ -16,6 +16,7 @@ ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-cont
 | [0006](0006-proactive-contact-and-sleep.md) | 長時間主動找人與作息 | 採用 | 生命週期 | — | — |
 | [0007](0007-six-field-emotion.md) | 六欄情緒定義 | 採用 | 情緒 | — | — |
 | [0008](0008-chat-voice-and-emotion-recovery.md) | 先修聊天與語音，六欄由本機估算並限時恢復 | 採用 | 聊天、語音、情緒 | — | — |
+| [0009](0009-six-field-emotion-engine.md) | 六欄情緒引擎接入聊天 | 採用 | 情緒、聊天 | — | `test:scripts/affect/test_engine.py`、`test:scripts/affect/test_prompt.py` |
 
 ## 引用寫法
 

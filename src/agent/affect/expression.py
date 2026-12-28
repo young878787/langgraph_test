@@ -1,6 +1,6 @@
 """由六欄決定這一輪的表達：哪幾張情緒卡、語氣與意願高低、temperature、句數。純計算，不含卡片文字。
 
-設計見 docs/plans/active/2026-12-24-rushia-six-field-emotion.md 第 1.3 節。
+設計見 docs/plans/completed/2026-12-24-rushia-six-field-emotion.md 第 1.3 節。
 """
 
 from __future__ import annotations
