@@ -1,12 +1,12 @@
 # main.py 命令列入口
 
 類別：流程檔。入口是 `python main.py`，箭頭＝執行順序。
-`main.py` 是唯一的使用者入口；每一輪都落到 [turn-pipeline.md](turn-pipeline.md) 的圖（`graph.invoke`）。
+`main.py` 是唯一的使用者入口；使用者每輪發言都落到 [turn-pipeline.md](turn-pipeline.md) 的圖（`graph.invoke`）。
 `main.py` 開頭會先把 `src/` 放進 `sys.path`，所以 `ruff.toml` 對它放寬 E402。
 
 ## H. 啟動與模式選擇
 
-階段：同步、單執行緒；只有 `input()` 會阻塞等使用者。
+啟動與選單同步。模式 3 將鍵盤輸入移到執行緒，常駐迴圈使用容量 32 的佇列，滿載等待。
 
 ```mermaid
 flowchart TD
@@ -27,16 +27,16 @@ flowchart TD
 
 | 選單 | 函式 | 輸入來源 | 記憶與存檔 | 特有指令 |
 |---|---|---|---|---|
-| 1（或 `--continuous`） | `main.scripted_validation` | `scenarios.CONTINUOUS_SCENARIO`（17 句）逐輪自動送出 | 有記憶，不讀寫存檔 | 無 |
+| 1（或 `--continuous`） | `main.scripted_validation` | `scenarios.CASES`，六短兩長 | 各題獨立，使用暫存區 | 無 |
 | 2 | `main.chat`（`memory=False`） | 鍵盤 `input()` | 不帶歷史、不讀寫存檔；她的情緒在執行期間延續 | `quit`／`exit` |
-| 3 | `main.chat`（`memory=True`） | 鍵盤 `input()` | 啟動時由 `main._load_saved` 接回最近 10 輪與情緒 | `quit`／`exit`、`reset`（清除對話與情緒，含存檔）、`hist`（列歷史） |
+| 3 | `main.chat`（`memory=True`） | 鍵盤 `input()` | 啟動時由 `main._load_saved` 接回最近 20 輪與情緒，另接回作息與追蹤 | `quit`／`exit`、`reset`（清除對話、情緒、追蹤和作息存檔）、`hist`（列歷史）、`tracks`、`forget <編號>` |
 
 - 開始前先跑 `main._warm_up` 載入六欄模型，否則第一句會逾時；載入失敗只提示，仍可聊天。
-- 每輪都走 `main._run_turn`（見 I）；例外在迴圈內捕捉、記 `logger.log_error` 並印出後繼續，狀態維持前一輪。模式 2、3 按 `KeyboardInterrupt` 跳出。
+- 互動模式的回覆走 `main._run_turn`（見 I）；例外在迴圈內捕捉、記 `logger.log_error` 並印出後繼續，狀態維持前一輪。模式 2、3 按 `KeyboardInterrupt` 跳出。
 
 ## I. 單輪：顯示、存檔與紀錄
 
-階段：同步。三個模式共用 `main._run_turn`，存檔只有模式 3；`main.py` 只負責顯示收到的文字。
+模式 2、3 共用 `main._run_turn`，存檔只有模式 3；`main.py` 只負責顯示收到的文字。
 
 ```mermaid
 flowchart TD
@@ -57,6 +57,14 @@ flowchart TD
 
 - `ttfb_ms` 從使用者送出算到第一段文字印出，含六欄推論時間；沒有送出任何文字時為 None，紀錄寫「無（沒有送出文字）」，不得當成成功的首字。`total_ms` 是整輪。
 - 紀錄的後端、模型、溫度、串流與請求次數都取自 state 裡的實際值，不取設定值。`logger.log_prompt` 失敗只記 `log_error`，不影響對話。
-- 兩份存檔分開，都是未加密的 JSON，先寫暫存檔再替換，`/data/` 不進版控：對話原文（契約 C17），與六欄、底色層、時間、各欄級別。沒有取得回覆的那一輪不存對話，但情緒照存。
+- 對話和情緒分開，都是未加密的 JSON，先寫暫存檔再替換，`/data/` 不進版控：對話原文（契約 C17），與六欄、底色層、時間、各欄級別。沒有取得回覆的那一輪不存對話，但情緒照存。
 - 重啟後不預先推進時間，由下一輪的 appraise 一次補算，結果與沒有關閉相同。
-- 其中一份損壞時改名為 `<檔名>.bad-<時間>` 保留，那一份從頭開始，另一份照常；讀不到（例如權限不足）時那一份本次不存檔，避免蓋掉既有內容。存檔失敗只提示。
+- 其中一份損壞時改名為 `<檔名>.bad-<時間>` 保留，那一份從頭開始，其餘照常；讀不到（例如權限不足）時那一份本次不存檔，避免蓋掉既有內容。存檔失敗只提示。
+
+## 選單 3 的主動發話
+
+`runtime.loop.Loop` 等下一個到期時間或新輸入。新輸入取消尚未送出的主動台詞，正在串流的文字回覆照常完成。詳見[事件手冊](../guides/event-handbook.md)。
+
+完整回覆後登記原話，第一次短沉默或累積 15 輪時才整理。背景模型有 10 秒時限且不重試，失敗或道別後這段沉默不再主動開口。同步供應商請求取消後可能仍在執行緒內結束，結果不再採用。生命事件只取用六欄消退後的表達，不寫入六欄。
+
+`data/life_state.json` 與 `data/tracks.json` 同為本機明文。追蹤最多 100 筆，`forget` 只刪除事項，原始聊天仍按 20 輪保留。日誌 `logs/life.log` 記錄主動決策原因。

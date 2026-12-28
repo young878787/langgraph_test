@@ -5,8 +5,8 @@
 
 ## J. 一段重播
 
-階段：同步；預設用 mock 後端，加 `--with-response` 才用 `.env` 的後端打外部 LLM。六欄模型一律是真的。
-參數：`--scenario`（`continuous`、`simple`、`long`、`crisis`）、`--text`（可重複）、`--limit`、`--repeat`、`--with-response`、`--verbose`（加印念頭）。
+預設用 mock 後端，加 `--with-response` 才用 `.env` 的後端打外部 LLM。六欄模型一律是真的。
+參數：`--scenario`（`short`、`long-chat`、`long`、`crisis`）、`--text`（可重複）、`--limit`、`--repeat`、`--with-response`、`--verbose`（加印念頭）。
 
 ```mermaid
 flowchart TD
@@ -18,6 +18,6 @@ flowchart TD
     More -- "否" --> Sum["✅ --with-response 時印出結果統計與首字中位、P95、最大"]
 ```
 
-- `long` 用 `scripts/affect/long_script.py` 的時間軸；`continuous`、`simple` 每句間隔 `replay_pipeline.GAP_SECONDS`（25 秒，模擬）。
+- `long` 用 `scripts/affect/long_script.py` 的時間軸；`short`、`long-chat` 由 `runtime.replay` 按計畫模擬等待、插入訊息與重啟，一般間隔 25 秒，逐項列出 PASS 或 FAIL。預設 short。下圖為 long、crisis 和自訂台詞的流程。
 - `crisis`：平靜、開心、生氣三種起始心情 × 同一組危機語句，每句各自從頭開始，供契約 A1 逐則確認。
 - 沒有取得回覆的輪次以無限大計入首字統計，不會被排除。

@@ -57,7 +57,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Start["response.generate_response"] --> Build["cards.build_messages<br/>system 固定、最近 10 輪原文、本句＋念頭＋硬規則"]
+    Start["response.generate_response"] --> Build["cards.build_messages<br/>system 固定、最近 20 輪原文、本句＋念頭＋硬規則"]
     Build --> Call[["provider.stream"]]
     Call --> Chunk["output_parser.streamable_text<br/>去掉思考區塊、扣住結尾空白"]
     Chunk --> Wrapped{"尚未送出且 may_be_wrapped"}
@@ -91,9 +91,9 @@ flowchart TD
     Any -- "否" --> Skip["⏭️ 不記歷史、不緩和<br/>聽到這句話的感受照樣留著"]
     Any -- "是" --> Vent["engine.vent<br/>依說出口的比例緩和"]
     Vent --> Memory{"memory_enabled"}
-    Memory -- "是" --> Add["✅ 追加兩則原文，只留最後<br/>AgentConfig.max_history_turns × 2 則（20）"]
+    Memory -- "是" --> Add["✅ 追加兩則原文，只留最後<br/>AgentConfig.max_history_turns 輪（20 次使用者發言）"]
     Memory -- "否" --> Out["✅ 只更新 affect"]
 ```
 
 - 說出口的比例：完整送出是 1；中斷時＝已講完的句數 ÷ 本輪最少句數，最多 1（初值，見六欄計畫 §5）。
-- `conversation_history` 是唯一的對話記憶（契約 C17）：只有原文，不做摘要，沒有長期記憶。
+- `conversation_history` 保留原文，不做摘要。v2 可讀 v1，待整理的原話附 pending_at，主動台詞附 event、at，組請求才合併相鄰 assistant。另在本句附上最多 3 筆已核對原話的 `<memory>`，不含已結案、封鎖或問過的事項。
