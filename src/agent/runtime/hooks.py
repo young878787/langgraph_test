@@ -24,7 +24,7 @@ class AfterReply:
                     self.organize, list(self.pending), list(tracks)
                 )
         except Exception as exc:
-            logging.warning("整理失敗 %s", type(exc).__name__)
+            logging.getLogger(__name__).warning("整理失敗 %s", type(exc).__name__)
             return None
         self.pending.clear()
         return result

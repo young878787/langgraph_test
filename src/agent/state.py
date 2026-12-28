@@ -12,6 +12,8 @@ ResponseOutcome = Literal["ok", "partial", "failed"]
 class AgentState(TypedDict, total=False):
     user_input: str
     memory: str
+    restriction: str
+    proactive: bool
     scene: str
     memory_enabled: bool
     conversation_history: List[Dict[str, str]]

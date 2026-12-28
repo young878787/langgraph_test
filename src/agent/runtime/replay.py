@@ -29,7 +29,11 @@ class Replies(MockProvider):
     def stream(self, messages, *args):
         self.index += 1
         if "這次自然問一次進展" in messages[-1]["content"]:
-            yield "上次說的事情進行得怎樣了？"
+            yield (
+                "之前提到的牙醫看得怎樣了？"
+                if "牙醫" in messages[-1]["content"]
+                else "上次說的事情進行得怎樣了？"
+            )
         else:
             yield f"第{self.index}句我有仔細聽到啦。"
             yield "你說的細節還真有意思。"
@@ -88,7 +92,7 @@ class Replay:
         if self.answers:
             state = self.session.state.copy()
             self.session.leave()
-            state["conversation_history"] = history_store.load(20)
+            state["conversation_history"] = history_store.load(20, include_pending=True)
         self.session = Session(
             self.config,
             state,
@@ -107,6 +111,12 @@ class Replay:
         self.output(
             f"{datetime.fromtimestamp(self.now):%a %H:%M:%S} 你：{text}\n露西亞：{result['response']}"
         )
+        if result["response_outcome"] != "ok":
+            self.output(
+                "沒有取得回覆"
+                if not result["response"]
+                else "回覆中斷，僅保留已送出的部分"
+            )
         self.answers.append((text, result))
         self.scenes.append(self.session.life.scenes[-1] in result["thought"])
         return result
@@ -217,7 +227,19 @@ class Replay:
                 for t in self.session.tracks
             )
         elif i == 9:
-            self.checks["牙醫不重問"] = "牙醫" not in self.answers[-1][1]["memory"]
+            # 只比對驗收劇本的實際輸出，避免只驗排程而漏掉模型從歷史提前問。
+            dental_words = r"牙醫|智齒|拔牙|拔了|拔完|看牙|臉.{0,5}腫|消腫|冰敷"
+            early = [text for at, _, text in self.auto if at < START + 71 * 3600]
+            early.append(self.answers[4][1]["response"])
+            self.checks["沒有提前問牙醫"] = not any(
+                re.search(dental_words, text) for text in early
+            )
+            self.checks["回來後問牙醫"] = bool(
+                re.search(dental_words, self.answers[6][1]["response"])
+            )
+            self.checks["牙醫不重問"] = "牙醫" not in self.answers[-1][1][
+                "memory"
+            ] and not re.search(dental_words, self.answers[-1][1]["response"])
             self.checks["牙醫只排問一次"] = (
                 sum(
                     "這次自然問一次進展" in result["memory"]

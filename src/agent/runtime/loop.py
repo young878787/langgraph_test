@@ -20,6 +20,8 @@ from agent.tracking.tracks import due, memory, select
 from . import store
 from .hooks import AfterReply
 
+log = logging.getLogger(__name__)
+
 
 def dispatch(state, event, *settings):
     try:
@@ -27,7 +29,7 @@ def dispatch(state, event, *settings):
             return dialogue.apply(state, event)
         return life.apply(state, event, *settings)
     except Exception:
-        logging.exception("略過事件 %s", event.name)
+        log.exception("略過事件 %s", event.name)
         return state
 
 
@@ -42,6 +44,7 @@ class Loop:
         self.revision += 1
         if self.background and not self.background.done():
             self.background.cancel()
+            log.info("對話優先，作廢背景工作")
         await self.queue.put(text)
 
     async def run(self):
@@ -61,7 +64,7 @@ class Loop:
                         self.session.discard()
                         continue
                     except Exception:
-                        logging.exception("生命事件失敗")
+                        log.exception("生命事件失敗")
                         self.session.discard()
                         continue
                     finally:
@@ -76,7 +79,7 @@ class Loop:
                         return
                     await self.session.handle(text)
                 except Exception:
-                    logging.exception("處理對話失敗")
+                    log.exception("處理對話失敗")
                 finally:
                     self.queue.task_done()
         finally:
@@ -114,11 +117,15 @@ class Session:
         self.output = output
         self.generate = generate
         self.hook = AfterReply(organizer or partial(organize, config))
+        for entry in state["conversation_history"]:
+            if "pending_at" in entry:
+                self.hook.register(entry["pending_at"], entry["content"])
         self.hours = (config.sleep_hour, config.wake_hour)
         self.turn = 0
         self.dialogue = dialogue.Dialogue()
         self.events = deque(maxlen=128)
         self.decisions = deque(maxlen=128)
+        self.dirty_history = False
         self.writable = True
         self.life = life.Life()
         self.tracks = []
@@ -151,6 +158,7 @@ class Session:
         self.organized = False
         self.batch = False
         self.used = set()
+        self.resolved = False
 
     def leave(self):
         self.event("dialogue.user_left")
@@ -164,9 +172,11 @@ class Session:
             self.event("life.scene_changed")
 
     def scene(self):
+        if not self.life.asleep and not self.life.scenes:
+            return ""
         if self.life.asleep:
             return "露西亞剛被吵醒，還有點迷糊。"
-        return f"露西亞自己正在{self.life.scenes[-1]}，細節沿用已說過的話，別說成一起做過。"
+        return f"背景（對方問起才提）：露西亞自己正在{self.life.scenes[-1]}。別主動提背景，別把對方的假設當作曾經說過的事。"
 
     def persist(self):
         if not self.writable:
@@ -186,6 +196,7 @@ class Session:
         self.tracks = []
         self.hook = AfterReply(self.hook.organize)
         self.writable = True
+        self.dirty_history = False
         self.turn = 0
         self.events.clear()
         self.decisions.clear()
@@ -229,11 +240,31 @@ class Session:
         items = select(self.tracks, at)
         if items and due(items[0], at):
             self.event("life.track_due")
-        request = {**self.state, "memory": memory(items, at), "scene": self.scene()}
+        context = self.scene()
+        restriction = ""
+        if items and not due(items[0], at):
+            context += "尚未到追蹤時間，這則不要主動問結果。"
+        elif items:
+            context += "請直接問到期事項的進展，說出事項名稱，不假設結果。"
+        if not (items and due(items[0], at)) and any(
+            t["status"] in ("closed", "blocked") or t["asked_at"] is not None
+            for t in self.tracks
+        ):
+            restriction = "對方未重提的話題已結案。若對方只打招呼，這次只回一句全新的招呼，禁止追問或提起任何舊事。"
+        request = {
+            **self.state,
+            "memory": memory(items, at),
+            "scene": context,
+            "restriction": restriction,
+        }
         try:
             self.state = await asyncio.to_thread(self.reply, request, text, self.turn)
         except Exception:
             self.event("dialogue.reply_failed", text="", proactive=False)
+            self.life = life.schedule(
+                self.life, at, *self.hours, self.rng, interaction=True
+            )
+            self.output("沒有取得回覆，這一輪不記入歷史。")
             raise
         ok = self.state["response_outcome"] == "ok"
         self.event(
@@ -246,15 +277,17 @@ class Session:
             self.life, now, *self.hours, self.rng, interaction=True
         )
         if ok:
-            self.mark(items, now)
+            self.mark(items, now, self.state["response"])
+            self.state["conversation_history"][-2]["pending_at"] = at
             self.hook.register(at, text)
             self.batch = len(self.hook.pending) >= 15
             self.step = 0
         await asyncio.to_thread(self.save, self.state)
+        self.dirty_history = False
         await asyncio.to_thread(self.persist)
 
-    def mark(self, items, now):
-        if items and due(items[0], now):
+    def mark(self, items, now, text):
+        if items and due(items[0], now) and ("？" in text or "?" in text):
             items[0]["asked_at"] = now
 
     def delay(self):
@@ -274,21 +307,30 @@ class Session:
 
     def record(self, reason):
         self.decisions.append((self.clock(), reason))
-        logging.info("主動發話 %s", reason)
+        log.info("主動發話 %s", reason)
 
     def material(self, contact, items):
-        activity = self.scene()
+        if not self.life.scenes:
+            return ""
+        activity = f"露西亞自己正在{self.life.scenes[-1]}，只延伸她自己的情境，不得說成一起做過。"
         if contact:
-            moods = ("輕輕鬧彆扭", "有點委屈，坦率說想念", "很擔心，溫柔關心近況")
-            return moods[self.life.unanswered] + "，別責備、威脅或催促。" + activity
+            moods = (
+                "分享自己的小發現，不要求回覆",
+                "坦率說有點想念",
+                "很擔心，溫柔關心近況",
+            )
+            return (
+                moods[self.life.unanswered]
+                + "，尊重對方的時間，別提對方沉默，別責備、貶低、威脅或催促。"
+                + activity
+            )
         if self.step == 2:
-            return "只自言自語，不問問題，不期待回應。" + activity
+            return (
+                "只自言自語，加一個新細節，不談對方，不問問題，不期待回應。" + activity
+            )
         if self.step == 1 and items and due(items[0], self.clock()):
             return "換話題，問記憶裡到期的事。"
-        if any(
-            t["status"] == "blocked" and t["said_at"] >= self.dialogue.answered - 600
-            for t in self.tracks
-        ):
+        if self.resolved:
             return "" if self.step == 0 else "換話題，聊自己的興趣，不重提之前的事。"
         users = [
             m["content"]
@@ -325,8 +367,16 @@ class Session:
                 self.record("整理失敗")
                 self.step = 3
                 return None
+            self.resolved = any(
+                t["status"] in ("blocked", "closed") and t not in self.tracks
+                for t in result[1]
+            )
             self.quiet, self.tracks = result
+            log.info("after_reply turn=%s calls=1", self.turn)
             self.organized = True
+            for message in self.state["conversation_history"]:
+                message.pop("pending_at", None)
+            self.dirty_history = True
             if self.quiet:
                 self.record("要求安靜")
                 self.step = 3
@@ -335,7 +385,11 @@ class Session:
             return None
         name = "life.contact_due" if contact else "life.silence_due"
         self.event(name, **({} if contact else {"step": self.step + 1}))
-        items = select(self.tracks, now) if contact or self.step == 1 else []
+        items = (
+            [t for t in select(self.tracks, now) if due(t, now)][:1]
+            if contact or self.step == 1
+            else []
+        )
         if items and due(items[0], now):
             self.event("life.track_due")
         material = self.material(contact, items)
@@ -359,11 +413,19 @@ class Session:
             **self.state,
             "expression": expression,
             "user_input": "（主動開口，對方沒有新發言）" + material,
-            "scene": self.scene(),
+            "scene": "沒有新訊息，接續已說過的細節。只說一句新的話，不重複前文、不解釋規則。",
+            "proactive": True,
             "memory": memory(items, now),
         }
-        async with asyncio.timeout(self.config.turn_timeout_seconds):
-            result = await asyncio.to_thread(self.generate, request, self.config)
+        # 長間隔只提供已到期事項。避免模型從過去對話自行提前問結果。
+        if contact or self.resolved:
+            request["conversation_history"] = []
+        try:
+            async with asyncio.timeout(self.config.turn_timeout_seconds):
+                result = await asyncio.to_thread(self.generate, request, self.config)
+        except Exception as exc:
+            log.warning("主動生成失敗 %s", type(exc).__name__)
+            result = {"response_outcome": "failed", "response": ""}
         return name, result, items
 
     async def deliver(self, pending):
@@ -381,13 +443,16 @@ class Session:
                 text = result["response"]
                 self.output(f"\n💬 露西亞: {text}")
                 self.event("dialogue.reply_delivered", text=text, proactive=True)
-                self.mark(items, now)
+                self.mark(items, now, text)
                 self.state["conversation_history"].append(
                     dict(role="assistant", content=text, event=name, at=now)
                 )
                 self.record(name)
-                await asyncio.to_thread(self.save, self.state)
+                self.dirty_history = True
             else:
                 self.event("dialogue.reply_failed", text="", proactive=True)
                 self.record("睡眠或生成失敗")
         await asyncio.to_thread(self.persist)
+        if self.dirty_history:
+            await asyncio.to_thread(self.save, self.state)
+            self.dirty_history = False

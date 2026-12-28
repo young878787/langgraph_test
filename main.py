@@ -120,7 +120,7 @@ def _load_saved(config: AgentConfig) -> tuple[dict, dict]:
             writable[name] = False
         return None
 
-    messages = read("對話", lambda: history_store.load(config.max_history_turns))
+    messages = read("對話", lambda: history_store.load(config.max_history_turns, include_pending=True))
     affect = read("情緒", affect_store.load)
     if messages:
         state["conversation_history"] = messages
@@ -154,17 +154,19 @@ def _print_history(state: dict) -> None:
 
 
 async def _console(session):
-    loop=Loop(session)
+    loop = Loop(session)
+
     async def read():
         while True:
             try:
-                text=(await asyncio.to_thread(input,"\n🧑 你: ")).strip()
-            except (EOFError,KeyboardInterrupt):
-                text="quit"
+                text = (await asyncio.to_thread(input, "\n🧑 你: ")).strip()
+            except (EOFError, KeyboardInterrupt):
+                text = "quit"
             if text:
                 await loop.submit(text)
-                if text.lower() in ("quit","exit"):
+                if text.lower() in ("quit", "exit"):
                     return
+
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(read())
         await loop.run()
@@ -189,8 +191,10 @@ def chat(memory: bool):
     view = _ReplyView()
     graph = build_graph(config, view.emit)
     if memory:
-        session=Session(config,state,lambda current,text,index:_run_turn(graph,view,current,text,index),
-                        lambda current:_save(current,writable),_print_history)
+        session = Session(
+            config, state, lambda current, text, index: _run_turn(graph, view, current, text, index),
+            lambda current: _save(current, writable), _print_history,
+        )
         try:
             asyncio.run(_console(session))
         except KeyboardInterrupt:
@@ -218,7 +222,13 @@ def chat(memory: bool):
 
 def main():
     init_logs()
-    logging.basicConfig(filename=project_root/"logs"/"life.log",filemode="w",level=logging.INFO,encoding="utf8")
+    runtime_log = logging.getLogger("agent.runtime")
+    if not runtime_log.handlers:
+        try:
+            runtime_log.addHandler(logging.FileHandler(project_root / "logs" / "life.log", mode="w", encoding="utf8"))
+            runtime_log.setLevel(logging.INFO)
+        except OSError:
+            print("生命事件紀錄無法寫入。")
     print("📝 日誌系統已初始化 (logs/error.log, logs/prompts.md)")
 
     try:

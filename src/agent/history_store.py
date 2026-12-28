@@ -1,7 +1,9 @@
 """連續對話模式的對話原文存檔（契約 C17）。只存最近幾輪原文，不做摘要。"""
+
 from __future__ import annotations
 
 import json
+import math
 import os
 from datetime import datetime
 from pathlib import Path
@@ -14,7 +16,9 @@ def write_replacing(path: Path, data: dict) -> None:
     """先寫暫存檔再替換，寫到一半中斷也不會弄壞原本的存檔。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    temporary.write_text(
+        json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
     os.replace(temporary, path)
 
 
@@ -27,25 +31,45 @@ def set_aside(path: Path) -> str:
 
 def _parse(text: str) -> list[dict[str, str]]:
     data = json.loads(text)
-    if not isinstance(data, dict) or data.get("version") not in (1, _VERSION) or not isinstance(data.get("messages"), list):
+    if (
+        not isinstance(data, dict)
+        or data.get("version") not in (1, _VERSION)
+        or not isinstance(data.get("messages"), list)
+    ):
         raise ValueError("對話存檔格式不符")
     messages = []
     for entry in data["messages"]:
-        if not isinstance(entry, dict) or entry.get("role") not in ("user", "assistant") \
-                or not isinstance(entry.get("content"), str):
+        if (
+            not isinstance(entry, dict)
+            or entry.get("role") not in ("user", "assistant")
+            or not isinstance(entry.get("content"), str)
+        ):
             raise ValueError("對話存檔格式不符")
         message = {"role": entry["role"], "content": entry["content"]}
         if data["version"] == 2 and "event" in entry:
-            if entry["role"] != "assistant" or entry["event"] not in ("life.silence_due", "life.contact_due") or not isinstance(entry.get("at"), (int,float)):
+            if (
+                entry["role"] != "assistant"
+                or entry["event"] not in ("life.silence_due", "life.contact_due")
+                or not isinstance(entry.get("at"), (int, float))
+            ):
                 raise ValueError("主動發話格式不符")
             message.update(event=entry["event"], at=entry["at"])
+        if data["version"] == 2 and "pending_at" in entry:
+            at = entry["pending_at"]
+            if (
+                entry["role"] != "user"
+                or type(at) not in (int, float)
+                or not math.isfinite(at)
+            ):
+                raise ValueError("整理時間不符")
+            message["pending_at"] = at
         messages.append(message)
     return messages
 
 
 def recent(messages, max_turns):
     remaining = max(1, max_turns)
-    for index in range(len(messages)-1, -1, -1):
+    for index in range(len(messages) - 1, -1, -1):
         if messages[index]["role"] == "user":
             remaining -= 1
             if not remaining:
@@ -53,7 +77,7 @@ def recent(messages, max_turns):
     return messages
 
 
-def load(max_turns: int) -> list[dict[str, str]]:
+def load(max_turns: int, *, include_pending: bool = False) -> list[dict[str, str]]:
     """讀回最近 max_turns 輪。檔案不存在回傳空清單；內容損壞時改名保留並拋 ValueError，讀不到則拋 OSError。"""
     try:
         text = HISTORY_PATH.read_text(encoding="utf-8")
@@ -62,7 +86,11 @@ def load(max_turns: int) -> list[dict[str, str]]:
     except UnicodeDecodeError:
         text = ""
     try:
-        return recent(_parse(text), max_turns)
+        messages = recent(_parse(text), max_turns)
+        if not include_pending:
+            for message in messages:
+                message.pop("pending_at", None)
+        return messages
     except ValueError as exc:
         raise ValueError(f"對話存檔損壞，已改名為 {set_aside(HISTORY_PATH)}") from exc
 

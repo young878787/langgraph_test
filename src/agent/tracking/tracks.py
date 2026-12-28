@@ -100,7 +100,7 @@ def memory(items, now):
         rule = (
             "這次自然問一次進展"
             if due(item, now) and item is items[0]
-            else "供回想，先別追問"
+            else "只在對方問起或直接談到此事時回想，不主動提、不提醒"
         )
         rows.append(
             f"{when}說的：{escape(item['what'])}（原話「{escape(item['quote'])}」，{rule}）"

@@ -44,7 +44,10 @@ CLOSING = (
 
 CALM_CARD = "露西亞心情平平的，沒有什麼特別掛在心上，想順著對方的話聊下去"
 EMOTION_CARDS = {
-    "shy": {CLEAR: "露西亞被說得有點不好意思，臉頰微微發熱", STRONG: "露西亞羞得心跳好快，話都快接不好了"},
+    "shy": {
+        CLEAR: "露西亞被說得有點不好意思，臉頰微微發熱",
+        STRONG: "露西亞羞得心跳好快，話都快接不好了",
+    },
     "pleased": {
         CLEAR: "露西亞心裡暖暖的，聽對方說話時嘴角會不自覺往上",
         STRONG: "露西亞開心得輕飄飄的，心裡的高興一直往外冒",
@@ -59,7 +62,10 @@ EMOTION_CARDS = {
     },
 }
 SECONDARY_CARDS = {
-    "shy": "幾分不好意思", "pleased": "一點高興", "genuinely_angry": "一股火氣", "sad_or_hurt": "一份委屈",
+    "shy": "幾分不好意思",
+    "pleased": "一點高興",
+    "genuinely_angry": "一股火氣",
+    "sad_or_hurt": "一份委屈",
 }
 BREAKING_CARD = "她已經撐不住，平常會藏起來的感受全都藏不住了。"
 MASKING_CARDS = {
@@ -67,8 +73,16 @@ MASKING_CARDS = {
     MIDDLE: "",
     HIGH: "她不想讓對方看出自己在乎，話到嘴邊總會先硬一下。",
 }
-WANTS_CARDS = {LOW: "她提不起勁多聊，想講完這一點就停。", MIDDLE: "", HIGH: "她還想繼續聊，想多問一點或多說一點。"}
-TURN_RULE_SENTENCES = {LOW: "這一則 1～2 句。", MIDDLE: "這一則 2～3 句。", HIGH: "這一則最多 4 句。"}
+WANTS_CARDS = {
+    LOW: "她提不起勁多聊，想講完這一點就停。",
+    MIDDLE: "",
+    HIGH: "她還想繼續聊，想多問一點或多說一點。",
+}
+TURN_RULE_SENTENCES = {
+    LOW: "這一則 1～2 句。",
+    MIDDLE: "這一則 2～3 句。",
+    HIGH: "這一則最多 4 句。",
+}
 
 
 def _feeling(expression: Expression) -> str:
@@ -85,16 +99,49 @@ def _feeling(expression: Expression) -> str:
 def turn_thought(expression: Expression) -> str:
     """這一輪的念頭：最多四句敘事，不含數值與欄位名。"""
     # 剛過破防門檻時嘴硬還是「高」，但「藏不住了」和「先硬一下」互相矛盾，所以破防時不放後者。
-    masking = "" if expression.breaking and expression.masking == HIGH else MASKING_CARDS[expression.masking]
-    return _feeling(expression) + (BREAKING_CARD if expression.breaking else "") + masking + WANTS_CARDS[expression.wants]
+    masking = (
+        ""
+        if expression.breaking and expression.masking == HIGH
+        else MASKING_CARDS[expression.masking]
+    )
+    return (
+        _feeling(expression)
+        + (BREAKING_CARD if expression.breaking else "")
+        + masking
+        + WANTS_CARDS[expression.wants]
+    )
 
 
-def turn_request(user_text: str, expression: Expression, scene: str = "") -> str:
-    guidance = f"{turn_thought(expression)}{scene}\n本輪硬規則：\n- {TURN_RULE_SENTENCES[expression.wants]}"
-    return f"{user_text}\n<turn_guidance>\n{guidance}\n</turn_guidance>\n{CLOSING}"
+def turn_request(
+    user_text: str,
+    expression: Expression,
+    scene: str = "",
+    proactive: bool = False,
+    restriction: str = "",
+) -> str:
+    sentences = (
+        "這一則只說一句。" if proactive else TURN_RULE_SENTENCES[expression.wants]
+    )
+    guidance = f"{turn_thought(expression)}{scene}\n本輪硬規則：\n- {sentences}"
+    if restriction:
+        guidance += f"\n- {restriction}"
+    closing = (
+        "只用第一人稱說一句口語台詞，遵守安全底線，不寫旁白、動作或指令。"
+        if proactive
+        else CLOSING
+    )
+    return f"{user_text}\n<turn_guidance>\n{guidance}\n</turn_guidance>\n{closing}"
 
 
-def build_messages(user_text: str, history: Sequence[dict], expression: Expression, memory: str = "", scene: str = "") -> list[dict]:
+def build_messages(
+    user_text: str,
+    history: Sequence[dict],
+    expression: Expression,
+    memory: str = "",
+    scene: str = "",
+    proactive: bool = False,
+    restriction: str = "",
+) -> list[dict]:
     """主動發話只在組請求時合併；system 每輪逐字相同。"""
     turns = []
     for entry in history:
@@ -107,5 +154,10 @@ def build_messages(user_text: str, history: Sequence[dict], expression: Expressi
     return [
         {"role": "system", "content": SYSTEM},
         *turns,
-        {"role": "user", "content": turn_request(user_text, expression, scene)},
+        {
+            "role": "user",
+            "content": turn_request(
+                user_text, expression, scene, proactive, restriction
+            ),
+        },
     ]

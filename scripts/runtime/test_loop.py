@@ -1,13 +1,45 @@
 import asyncio
 import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 from unittest.mock import AsyncMock, Mock
 
 import support  # noqa: F401
 
 from agent.runtime.loop import Loop
+from agent import history_store
+from agent.affect.cards import build_messages
+from agent.affect.engine import initial_state
+from agent.affect.expression import express
 
 
 class LoopTests(unittest.IsolatedAsyncioTestCase):
+    def test_history_versions(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(history_store, "HISTORY_PATH", Path(tmp) / "chat.json"),
+        ):
+            messages = [
+                dict(role="user", content="你好"),
+                dict(role="assistant", content="第一句"),
+            ]
+            history_store.write_replacing(
+                history_store.HISTORY_PATH, dict(version=1, messages=messages)
+            )
+            self.assertEqual(history_store.load(20), messages)
+            messages.append(
+                dict(role="assistant", content="第二句", event="life.silence_due", at=2)
+            )
+            history_store.save(messages)
+            self.assertEqual(history_store.load(1), messages)
+            request = build_messages("嗨", messages, express(initial_state(0)))
+            self.assertEqual(
+                request[2], dict(role="assistant", content="第一句\n第二句")
+            )
+            self.assertEqual(len(request), 4)
+            self.assertEqual(messages[-1]["content"], "第二句")
+
     async def test_priority(self):
         for phase in ("scheduled", "generating", "ready"):
             session = Mock()

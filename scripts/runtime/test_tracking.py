@@ -8,6 +8,8 @@ import support  # noqa: F401
 
 from agent import history_store
 from agent.runtime import store
+from agent.runtime.replay import Replay, START
+from agent.scenarios import CASES
 from agent.runtime.hooks import AfterReply
 from agent.tracking.tracks import memory, select, update
 
@@ -42,6 +44,48 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
         fn.return_value = (True, [])
         self.assertEqual(await hook.run(3, []), (True, []))
         self.assertFalse(hook.pending)
+
+    async def test_restart_and_forget(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(history_store, "HISTORY_PATH", Path(tmp) / "chat.json"),
+        ):
+            output = []
+            run = Replay("L1", False, output.append)
+            await run.session.handle(CASES["L1"][0])
+            run.restart()
+            self.assertEqual(run.session.hook.pending, [(START, CASES["L1"][0])])
+            await run.session.handle("今天好忙")
+            await run.until(START + 60)
+            run.restart()
+            self.assertFalse(run.session.hook.pending)
+            await run.session.handle("tracks")
+            self.assertIn("面試", output[-1])
+            await run.session.handle("forget 1")
+            run.restart()
+            self.assertEqual(run.session.tracks, [])
+            self.assertFalse(store.load_tracks())
+
+    def test_limit_and_repeat(self):
+        lines = [(i, f"原話{i}。") for i in range(101)]
+        tracks = update(
+            [],
+            [
+                dict(what=text, quote=text, status="closed" if i == 4 else "open")
+                for i, text in lines
+            ],
+            lines,
+        )
+        self.assertEqual(len(tracks), 100)
+        self.assertNotIn("原話4。", [t["quote"] for t in tracks])
+        self.assertEqual(len(select(tracks, 200)), 3)
+        tracks[0].update(asked_at=123)
+        same = update(
+            tracks,
+            [dict(id=1, what=tracks[0]["what"], quote="原話1。", status="open")],
+            lines,
+        )
+        self.assertEqual(same[0], tracks[0])
 
     def test_changes(self):
         lines = [(1, "明天面試"), (2, "改後天"), (3, "別問"), (4, "結束了")]
