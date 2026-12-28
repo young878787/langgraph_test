@@ -324,7 +324,7 @@ class SavedAffectTests(unittest.TestCase):
                     self.shift_saved_time(-hours * 3600)
                     chat("選單 3", "嗨")
                 self.assertEqual("胸口發燙" in self.thought(http_), still_upset)
-                self.assertEqual("這會兒精神很好" in self.thought(http_), not still_upset)
+                self.assertEqual("心情平平的" in self.thought(http_), not still_upset)
 
     def test_unanswered_turn_still_hurts(self) -> None:
         http_ = FakeHttp(reply=b"")
@@ -339,11 +339,11 @@ class SavedAffectTests(unittest.TestCase):
         http_ = FakeHttp()
         with isolated(http_, appraiser=FakeAppraiser(self.MOODS)):
             chat("選單 3", "滾", "滾", "reset", "嗨")
-            self.assertIn("這會兒精神很好", self.thought(http_))
+            self.assertIn("心情平平的", self.thought(http_))
             chat("選單 3", "滾", "滾", "reset")
             self.assertFalse(affect_store.AFFECT_PATH.exists())
             chat("選單 3", "嗨")
-        self.assertIn("這會兒精神很好", self.thought(http_))
+        self.assertIn("心情平平的", self.thought(http_))
 
     def test_menu_2_does_not_read_or_write_the_mood(self) -> None:
         http_ = FakeHttp()
@@ -352,7 +352,7 @@ class SavedAffectTests(unittest.TestCase):
             before = affect_store.AFFECT_PATH.read_bytes()
             chat("選單 2", "嗨")
             self.assertEqual(affect_store.AFFECT_PATH.read_bytes(), before)
-        self.assertIn("這會兒精神很好", self.thought(http_))
+        self.assertIn("心情平平的", self.thought(http_))
 
     def test_damaged_mood_starts_over_and_keeps_the_history(self) -> None:
         good = {"version": 1, "at": 0.0, "levels": {},
@@ -378,7 +378,7 @@ class SavedAffectTests(unittest.TestCase):
                     self.assertIsNotNone(affect_store.load())
                 self.assertIn("情緒存檔損壞", out)
                 self.assertEqual(kept, [content])
-                self.assertIn("這會兒精神很好", self.thought(http_))
+                self.assertIn("心情平平的", self.thought(http_))
                 self.assertEqual(len(sent_history(http_.payloads[-1])), 2)
 
     def test_clock_set_back_does_not_freeze_her(self) -> None:
@@ -397,7 +397,7 @@ class SavedAffectTests(unittest.TestCase):
             out = chat("選單 3", "滾")
         self.assertIn("六欄情緒模型無法使用", out)
         self.assertIn(REPLY, out)
-        self.assertIn("這會兒精神很好", self.thought(http_))
+        self.assertIn("心情平平的", self.thought(http_))
 
 
 class ScriptedValidationTests(unittest.TestCase):

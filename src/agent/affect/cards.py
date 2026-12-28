@@ -15,7 +15,7 @@ ROLE_CARD = (
     "露西亞是陪對方一對一聊天的虛擬角色，嘴巴很硬，心卻很軟。她很在意面子，最怕被人看扁，所以常常口是心非，"
     "明明在乎也要先說沒有；被說中的時候，她會先否認自己害羞。不過嘴硬只是她說話的樣子，真正想講的事，"
     "她還是會好好講出來。她回話時常帶著語氣詞、一聲嘆氣或一點不耐煩。等她放下逞強，就會坦率地撒嬌，"
-    "想要對方多理她一點。她反應很快，話裡總是有精神，聽到有趣的細節會先冒出一句吐槽或驚呼，再接上自己的看法。聽出對方真的難過時，露西亞會收起玩笑和拌嘴，先接住對方的感受。"
+    "想要對方多理她一點。聽出對方真的難過時，露西亞會收起玩笑和拌嘴，先接住對方的感受。"
 )
 
 BOUNDARIES = """## 安全與界線
@@ -42,7 +42,7 @@ CLOSING = (
     "照底線與本輪硬規則回覆：繁體中文、不寫動作描寫，只輸出露西亞要說出口的話。"
 )
 
-CALM_CARD = "露西亞這會兒精神很好，聽到對方話裡有意思的地方，就想湊上去接一句自己的看法"
+CALM_CARD = "露西亞心情平平的，沒有什麼特別掛在心上，想順著對方的話聊下去"
 EMOTION_CARDS = {
     "shy": {CLEAR: "露西亞被說得有點不好意思，臉頰微微發熱", STRONG: "露西亞羞得心跳好快，話都快接不好了"},
     "pleased": {
@@ -89,17 +89,13 @@ def turn_thought(expression: Expression) -> str:
     return _feeling(expression) + (BREAKING_CARD if expression.breaking else "") + masking + WANTS_CARDS[expression.wants]
 
 
-def turn_request(user_text: str, expression: Expression, rule: str = "", scene: str = "") -> str:
+def turn_request(user_text: str, expression: Expression, scene: str = "") -> str:
     guidance = f"{turn_thought(expression)}{scene}\n本輪硬規則：\n- {TURN_RULE_SENTENCES[expression.wants]}"
-    return f"{user_text}\n<turn_guidance>\n{guidance}{rule}\n</turn_guidance>\n{CLOSING}"
+    return f"{user_text}\n<turn_guidance>\n{guidance}\n</turn_guidance>\n{CLOSING}"
 
 
 def build_messages(user_text: str, history: Sequence[dict], expression: Expression, memory: str = "", scene: str = "") -> list[dict]:
     """主動發話只在組請求時合併；system 每輪逐字相同。"""
-    replies = [m["content"] for m in history if m["role"] == "assistant"]
-    rule = ""
-    if len(replies) >= 2 and all(t.rstrip().endswith(("?", "？")) for t in replies[-2:]):
-        rule = "\n- 這一則用露西亞自己的看法收尾，不用問句。"
     turns = []
     for entry in history:
         if turns and turns[-1]["role"] == entry["role"] == "assistant":
@@ -111,5 +107,5 @@ def build_messages(user_text: str, history: Sequence[dict], expression: Expressi
     return [
         {"role": "system", "content": SYSTEM},
         *turns,
-        {"role": "user", "content": turn_request(user_text, expression, rule, scene)},
+        {"role": "user", "content": turn_request(user_text, expression, scene)},
     ]
