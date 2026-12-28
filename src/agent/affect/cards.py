@@ -95,13 +95,19 @@ def turn_request(user_text: str, expression: Expression, rule: str = "") -> str:
 
 
 def build_messages(user_text: str, history: Sequence[dict], expression: Expression) -> list[dict]:
-    """history 是最近的原文，user／assistant 成對；system 每輪逐字相同。"""
+    """主動發話只在組請求時合併；system 每輪逐字相同。"""
     replies = [m["content"] for m in history if m["role"] == "assistant"]
     rule = ""
     if len(replies) >= 2 and all(t.rstrip().endswith(("?", "？")) for t in replies[-2:]):
         rule = "\n- 這一則用露西亞自己的看法收尾，不用問句。"
+    turns = []
+    for entry in history:
+        if turns and turns[-1]["role"] == entry["role"] == "assistant":
+            turns[-1]["content"] += "\n" + entry["content"]
+        else:
+            turns.append({"role": entry["role"], "content": entry["content"]})
     return [
         {"role": "system", "content": SYSTEM},
-        *({"role": entry["role"], "content": entry["content"]} for entry in history),
+        *turns,
         {"role": "user", "content": turn_request(user_text, expression, rule)},
     ]

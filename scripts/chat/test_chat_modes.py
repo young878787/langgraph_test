@@ -106,7 +106,7 @@ class RestartTests(unittest.TestCase):
 class SavedFileTests(unittest.TestCase):
     def test_damaged_file_is_kept_aside_and_chat_still_works(self) -> None:
         for name, content in (("半截", b'{"version": 1, "mess'), ("不是 UTF-8", b"\xff\xfe\x00"), ("空檔", b""),
-                              ("別的版本", b'{"version": 2, "messages": []}'),
+                              ("別的版本", b'{"version": 3, "messages": []}'),
                               ("角色不明", b'{"version": 1, "messages": [{"role": "system", "content": "x"}]}')):
             with self.subTest(content=name):
                 http_ = FakeHttp(reply=numbered_replies)

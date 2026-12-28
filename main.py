@@ -61,7 +61,7 @@ def _settings_line(config: AgentConfig) -> str:
 
 
 def _remembered_turns(state: dict) -> int:
-    return len(state["conversation_history"]) // 2
+    return sum(m["role"] == "user" for m in state["conversation_history"])
 
 
 def _log_turn(state: dict, turn: int) -> None:
@@ -134,7 +134,7 @@ def _load_saved(config: AgentConfig) -> tuple[dict, dict]:
     affect = read("情緒", affect_store.load)
     if messages:
         state["conversation_history"] = messages
-        print(f"📝 已接回上次的對話（{len(messages) // 2} 輪），輸入 'reset' 可清除。")
+        print(f"📝 已接回上次的對話（{_remembered_turns(state)} 輪），輸入 'reset' 可清除。")
     if affect:
         state["affect"], state["affect_levels"] = affect
     return state, writable

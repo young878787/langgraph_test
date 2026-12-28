@@ -5,6 +5,7 @@ import re
 from agent.affect.engine import vent
 from agent.affect.performance import performance
 from agent.config import AgentConfig
+from agent.history_store import recent
 from agent.state import AgentState
 
 _SENTENCE_END = re.compile(r"[。！？!?…~～]+")
@@ -25,9 +26,9 @@ def writeback(state: AgentState, config: AgentConfig) -> AgentState:
     result["affect"] = vent(state["affect"], _delivered(state))
     if state.get("memory_enabled"):
         # 只保留最近 N 輪原文，更舊的直接丟掉（契約 C17）。
-        result["conversation_history"] = [
+        result["conversation_history"] = recent([
             *state["conversation_history"],
             {"role": "user", "content": state["user_input"]},
             {"role": "assistant", "content": state["response"]},
-        ][-max(1, config.max_history_turns) * 2:]
+        ], config.max_history_turns)
     return result

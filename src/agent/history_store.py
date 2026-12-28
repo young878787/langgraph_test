@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 HISTORY_PATH = Path(__file__).parent.parent.parent / "data" / "chat_history.json"
-_VERSION = 1
+_VERSION = 2
 
 
 def write_replacing(path: Path, data: dict) -> None:
@@ -27,14 +27,29 @@ def set_aside(path: Path) -> str:
 
 def _parse(text: str) -> list[dict[str, str]]:
     data = json.loads(text)
-    if not isinstance(data, dict) or data.get("version") != _VERSION or not isinstance(data.get("messages"), list):
+    if not isinstance(data, dict) or data.get("version") not in (1, _VERSION) or not isinstance(data.get("messages"), list):
         raise ValueError("對話存檔格式不符")
     messages = []
     for entry in data["messages"]:
         if not isinstance(entry, dict) or entry.get("role") not in ("user", "assistant") \
                 or not isinstance(entry.get("content"), str):
             raise ValueError("對話存檔格式不符")
-        messages.append({"role": entry["role"], "content": entry["content"]})
+        message = {"role": entry["role"], "content": entry["content"]}
+        if data["version"] == 2 and "event" in entry:
+            if entry["role"] != "assistant" or entry["event"] not in ("life.silence_due", "life.contact_due") or not isinstance(entry.get("at"), (int,float)):
+                raise ValueError("主動發話格式不符")
+            message.update(event=entry["event"], at=entry["at"])
+        messages.append(message)
+    return messages
+
+
+def recent(messages, max_turns):
+    remaining = max(1, max_turns)
+    for index in range(len(messages)-1, -1, -1):
+        if messages[index]["role"] == "user":
+            remaining -= 1
+            if not remaining:
+                return messages[index:]
     return messages
 
 
@@ -47,7 +62,7 @@ def load(max_turns: int) -> list[dict[str, str]]:
     except UnicodeDecodeError:
         text = ""
     try:
-        return _parse(text)[-max(1, max_turns) * 2:]
+        return recent(_parse(text), max_turns)
     except ValueError as exc:
         raise ValueError(f"對話存檔損壞，已改名為 {set_aside(HISTORY_PATH)}") from exc
 
