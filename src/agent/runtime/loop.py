@@ -128,6 +128,7 @@ class Session:
         self.hours = (config.sleep_hour, config.wake_hour)
         self.turn = 0
         self.topic_turns = 0
+        self.last_line = ""
         self.dialogue = dialogue.Dialogue()
         self.events = deque(maxlen=128)
         self.decisions = deque(maxlen=128)
@@ -173,7 +174,6 @@ class Session:
         self.quiet = False
         self.organized = False
         self.batch = False
-        self.used = set()
 
     def leave(self):
         self.event("dialogue.user_left")
@@ -221,6 +221,7 @@ class Session:
         self.dirty_history = False
         self.turn = 0
         self.topic_turns = 0
+        self.last_line = ""
         self.events.clear()
         self.decisions.clear()
         self.event("dialogue.user_returned")
@@ -309,6 +310,7 @@ class Session:
         )
         if ok:
             self.topic_turns += 1
+            self.last_line = self.state["response"]
             self.mark(items, now, self.state["response"])
             self.state["conversation_history"][-2]["pending_at"] = at
             self.hook.register(at, text)
@@ -379,22 +381,25 @@ class Session:
             )
         if self.step == 2:
             return (
-                "只自言自語，加一個新細節，不談對方，不問問題，不期待回應。" + activity
+                "只自言自語，加一個新細節，不談對方，不問問題，不期待回應。"
+                + activity
+                + (
+                    f"剛才說過：「{self.last_line}」，不要重複。"
+                    if self.last_line
+                    else ""
+                )
             )
         if self.step == 1 and items:
             return "換話題，問記憶裡到期的事。"
         if not self.topic_turns:
             return "" if self.step == 0 else "換話題，聊自己的興趣，不重提之前的事。"
-        users = [m["content"] for m in self.topic_history() if m["role"] == "user"]
-        fresh = [v for v in reversed(users) if v not in self.used]
-        if fresh:
-            self.used.add(fresh[0])
-            return (
-                "追問剛才的一個具體細節："
-                if self.step == 0
-                else "換個話題，接回之前聊過的："
-            ) + fresh[0]
-        return "" if self.step == 0 else "換話題，聊自己的活動。" + activity
+        if self.step == 0:
+            if self.dialogue.question:
+                return "對方還沒回答露西亞剛才的問題。先說一點自己的看法，再換個好回答的問法，不要重複原句。"
+            return "從最後一輪對話挑一個還沒聊到的細節，接著說。"
+        if self.topic_turns >= 3:
+            return "從前面的對話挑一件和剛才不同、還沒聊完的事接回去。對方說過不想聊的不要提。"
+        return "換話題，聊自己的活動。" + activity
 
     async def prepare(self):
         """到期前先整理、挑素材並生成，結果只放在記憶體。已備好時只更新作息。"""
@@ -419,6 +424,7 @@ class Session:
                 for t in result[1]
             ):
                 self.topic_turns = 0
+                self.last_line = ""
             self.quiet, self.tracks = result
             log.info("after_reply turn=%s calls=1", self.turn)
             self.organized = True
@@ -460,8 +466,10 @@ class Session:
             "proactive": True,
             "memory": memory(items, at),
         }
-        # 長間隔只提供已到期事項。避免模型從過去對話自行提前問結果。
-        request["conversation_history"] = [] if contact else self.topic_history()
+        # 長間隔只提供已到期事項，避免模型從過去對話自行提前問結果。自言自語不接對話，也不帶。
+        request["conversation_history"] = (
+            [] if contact or self.step == 2 else self.topic_history()
+        )
         request["restriction"] = ""
         try:
             async with asyncio.timeout(self.config.turn_timeout_seconds):
@@ -487,7 +495,14 @@ class Session:
             return "生成失敗"
         if any(t not in self.tracks or not due(t, now) for t in items):
             return "追蹤事項已不能問"
-        return ""
+        said = [
+            m["content"]
+            for m in self.state["conversation_history"]
+            if m["role"] == "assistant"
+        ]
+        return life.line_reason(
+            result["response"], said, solo=not contact and self.step == 2
+        )
 
     def confirm(self):
         """到期後的最後一關，中間不讓出事件迴圈。說出口時回傳（事件名稱, 台詞）。"""
@@ -515,6 +530,7 @@ class Session:
         self.output(f"\n💬 露西亞: {text}")
         self.event("dialogue.reply_delivered", text=text, proactive=True)
         self.mark(items, now, text)
+        self.last_line = text
         self.state["conversation_history"].append(
             dict(role="assistant", content=text, event=name, at=now)
         )

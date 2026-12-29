@@ -90,3 +90,16 @@ def silence_reason(*, asleep, busy, quiet, step, material, organized):
         if condition:
             return reason
     return ""
+
+
+def line_reason(text, said, *, solo):
+    """只檢查她自己備好的台詞，不看對方的話。said 是歷史裡她說過的每一則。"""
+    for condition, reason in (
+        ("露西亞" in text, "台詞像旁白"),
+        (text in said, "台詞重複"),
+        (solo and any(word in text for word in "你妳"), "自言自語談到對方"),
+        (solo and any(mark in text for mark in "?？"), "自言自語問問題"),
+    ):
+        if condition:
+            return reason
+    return ""

@@ -34,6 +34,8 @@ class Replies(MockProvider):
                 if "牙醫" in messages[-1]["content"]
                 else "上次說的事情進行得怎樣了？"
             )
+        elif "只自言自語" in messages[-1]["content"]:
+            yield f"第{self.index}次數窗外的雨聲。"
         else:
             yield f"第{self.index}句我有仔細聽到啦。"
             yield "你說的細節還真有意思。"
