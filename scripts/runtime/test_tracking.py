@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import support  # noqa: F401
+from support import interrupt, running
 
 from agent import history_store
 from agent.runtime import store
@@ -65,6 +65,39 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
             run.restart()
             self.assertEqual(run.session.tracks, [])
             self.assertFalse(store.load_tracks())
+
+    async def test_lines_kept_until_organized(self):
+        for broken in ("cancelled", "failed"):
+            with self.subTest(broken), running() as run:
+                hook, first = run.session.hook, CASES["L1"][0]
+                await run.session.handle(first)
+                if broken == "cancelled":
+                    await interrupt(run, "organizing", "今天好忙", 200)
+                else:
+                    organize = hook.organize
+                    hook.organize = Mock(side_effect=ValueError)
+                    with self.assertLogs():
+                        await run.until(START + 40)
+                    self.assertEqual(hook.pending, [(START, first)])
+                    hook.organize = organize
+                    await run.session.handle("今天好忙")
+                    await run.until(run.now + 100)
+                self.assertEqual(hook.calls, 2)
+                self.assertFalse(hook.pending)
+                self.assertEqual([t["quote"] for t in run.session.tracks], [first])
+                self.assertEqual(run.session.tracks[0]["what"], "面試")
+
+    async def test_forget_saves_history_too(self):
+        """整理完、還沒存檔就 forget：重啟後不能把刪掉的事項整理回來。"""
+        with running() as run:
+            await run.session.handle(CASES["L1"][0])
+            run.now += 35
+            await run.session.prepare()
+            self.assertEqual(len(run.session.tracks), 1)
+            await run.session.handle("forget 1")
+            run.restart()
+            self.assertEqual(run.session.hook.pending, [])
+            self.assertEqual(run.session.tracks, [])
 
     def test_limit_and_repeat(self):
         lines = [(i, f"原話{i}。") for i in range(101)]

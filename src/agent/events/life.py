@@ -16,6 +16,10 @@ NAMES = {
 }
 
 
+# 到期前幾秒開始備台詞（初值），約為實測最慢整理加生成的兩倍。
+LEAD = 10
+
+
 @dataclass(frozen=True)
 class Life:
     last_interaction: float | None = None

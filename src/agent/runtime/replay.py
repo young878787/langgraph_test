@@ -125,10 +125,9 @@ class Replay:
         # 下一個期限取決於這次送達與否。
         while self.now + self.session.delay() <= target:
             self.now += self.session.delay()
-            pending = await self.session.due()
-            await self.session.deliver(pending)
-            if pending and self.session.decisions[-1][1] == pending[0]:
-                self.auto.append((self.now, pending[0], pending[1]["response"]))
+            await self.session.prepare()
+            if sent := await self.session.deliver():
+                self.auto.append((self.now, *sent))
         self.now = target
 
     async def burst(self, lines):

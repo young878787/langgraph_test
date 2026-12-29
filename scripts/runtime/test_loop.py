@@ -1,11 +1,12 @@
 import asyncio
 import unittest
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 from unittest.mock import AsyncMock, Mock
 
-import support  # noqa: F401
+from support import interrupt, running, spoken
 
 from agent.runtime.loop import Loop
 from agent import history_store
@@ -48,11 +49,11 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             session.deliver = AsyncMock()
             sent = []
 
-            async def due(phase=phase, loop=loop):
+            async def prepare(phase=phase, loop=loop):
                 if phase == "ready":
                     pending = asyncio.create_task(loop.submit("a"))
                     self.assertFalse(pending.done())
-                    return "late"
+                    return
                 await loop.submit("a")
                 await asyncio.Event().wait()
 
@@ -63,7 +64,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                 sent.append(text)
 
             session.handle = handle
-            session.due = due
+            session.prepare = prepare
             if phase == "scheduled":
                 await loop.submit("a")
             await asyncio.wait_for(loop.run(), 2)
@@ -72,6 +73,54 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             session.leave.assert_called_once()
             self.assertIsNone(loop.background)
             self.assertEqual(asyncio.all_tasks(), {asyncio.current_task()})
+
+    async def test_message_drops_line(self):
+        for stage in ("organizing", "generating", "ready", "due"):
+            with self.subTest(stage), running() as run:
+                await run.session.handle("嗨")
+                loop = await interrupt(run, stage, "我回來了", 60)
+                self.assertEqual([t for t, _ in run.answers], ["嗨", "我回來了"])
+                self.assertEqual(spoken(run), [])
+                self.assertFalse([s for s in run.printed if "💬" in s])
+                self.assertIn(
+                    "對方有新訊息", [reason for _, reason in run.session.decisions]
+                )
+                self.assertIsNone(loop.background)
+                self.assertEqual(loop.unread, 0)
+                self.assertEqual(asyncio.all_tasks(), {asyncio.current_task()})
+
+    async def test_read_only_commands_keep_line(self):
+        for stage in ("generating", "ready", "due"):
+            for command in ("hist", "tracks", "HIST"):
+                with self.subTest(stage=stage, command=command), running() as run:
+                    await run.session.handle("嗨")
+                    answered = run.now
+                    await interrupt(run, stage, command, 60)
+                    self.assertEqual([m["at"] - answered for m in spoken(run)], [45])
+                    self.assertEqual(len(run.lines), 1)
+
+    async def test_changing_commands_drop_line(self):
+        for stage in ("generating", "ready", "due"):
+            for command in ("forget 1", "forget", "reset"):
+                with self.subTest(stage=stage, command=command), running() as run:
+                    await run.session.handle("嗨")
+                    await interrupt(run, stage, command, 600)
+                    self.assertEqual(spoken(run), [])
+                    self.assertFalse([s for s in run.printed if "💬" in s])
+                    self.assertEqual(len(run.lines), 1)
+
+    async def test_dropped_contact_is_not_remade(self):
+        for stage in ("generating", "ready", "due"):
+            for command, turns in (("forget 1", 0), ("嗨", 1)):
+                with self.subTest(stage=stage, command=command), running() as run:
+                    at = run.now + 60
+                    run.session.life = replace(run.session.life, contact=at)
+                    await interrupt(run, stage, command, 80)
+                    self.assertEqual(spoken(run), [])
+                    self.assertEqual(len(run.lines), 1)
+                    self.assertEqual(len(run.answers), turns)
+                    self.assertEqual(run.session.life.unanswered, 0)
+                    self.assertGreaterEqual(run.session.life.contact, at + 10790)
 
 
 if __name__ == "__main__":
