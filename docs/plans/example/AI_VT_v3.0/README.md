@@ -1,6 +1,6 @@
 # AI VT 3.0.0 工程參考包
 
-本包只供參考，對應 AI_VT_v3.0_原始規格.md；實際要做的內容以 AI_VT_v3.0.md 為準。Python 3.11+，無第三方套件。於解壓目錄執行以下指令。Windows 亦可用 py -3.12 代替 python。
+本包只供參考，對應[原始規格](../../completed/AI_VT_v3.0/AI_VT_v3.0_原始規格.md)。交付範圍見 [v3.0 結案計畫](../../completed/AI_VT_v3.0/AI_VT_v3.0.md)。Python 3.11+，無第三方套件。於解壓目錄執行以下指令。Windows 亦可用 py -3.12 代替 python。
 
 ~~~sh
 python -m unittest -v

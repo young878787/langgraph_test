@@ -1,4 +1,4 @@
-"""短情境與長情境，時間與驗收見 AI_VT_v3.0 §3.1。"""
+"""短情境與長情境，時間與驗收見 docs/plans/completed/AI_VT_v3.0/AI_VT_v3.0.md §3.1。"""
 
 CASES = {
     "S1": [

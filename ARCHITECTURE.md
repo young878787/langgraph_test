@@ -2,6 +2,8 @@
 
 目標與邊界見[專案契約](docs/guides/project-contract.md)；本頁只列分層，流程與模組細節見 [docs/flows](docs/flows/README.md)。
 
+對話、生命週期與追蹤的決策見 [ADR 0010](docs/decisions/0010-dialogue-life.md)，交付範圍見 [v3.0 結案計畫](docs/plans/completed/AI_VT_v3.0/AI_VT_v3.0.md)。
+
 ## 分層
 
 | 層 | 位置 | 職責 |
