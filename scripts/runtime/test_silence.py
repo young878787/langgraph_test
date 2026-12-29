@@ -227,6 +227,24 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
             self.check_history(run.lines[1][1], ["嗨"])
             self.assertEqual(run.session.tracks[0]["asked_at"], START + 120)
 
+    async def test_facts_checked_again_when_due(self):
+        """備好之後事實變了，到期不送。"""
+        for change, reason in (
+            (lambda s: s.tracks[0].update(asked_at=START), "追蹤事項已不能問"),
+            (lambda s: s.tracks.clear(), "追蹤事項已不能問"),
+            (lambda s: setattr(s, "quiet", True), "要求安靜"),
+        ):
+            with self.subTest(reason), running() as run:
+                await run.session.handle(CASES["L1"][0])
+                await run.until(START + 60)
+                run.session.tracks[0]["ask_after"] = START
+                await run.until(START + 119)
+                self.assertEqual(len(run.lines), 2)
+                change(run.session)
+                await run.until(START + 120)
+                self.assertEqual(len(spoken(run)), 1)
+                self.assertEqual(run.session.decisions[-1], (START + 120, reason))
+
     async def test_line_checks(self):
         old = "我剛剛看到第三章了。"
         cases = (
