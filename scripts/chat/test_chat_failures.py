@@ -213,9 +213,11 @@ class SettingsTests(unittest.TestCase):
             for argv in (["main.py"], ["main.py", "--continuous"]):
                 with self.subTest(env=env, argv=argv):
                     http_, out = FakeHttp(), io.StringIO()
-                    with isolated(http_, env=env), patch("builtins.input", side_effect=AssertionError("不該進選單")), \
+                    with isolated(http_, env=env) as folder, patch("builtins.input", side_effect=AssertionError("不該進選單")), \
                             patch("sys.argv", argv), redirect_stdout(out):
                         main.main()
+                        for name in ("error.log", "prompts.md", "life.log"):
+                            self.assertTrue((folder / name).is_file(), name)
                     self.assertIn("❌", out.getvalue())
                     self.assertEqual(http_.payloads, [])
 

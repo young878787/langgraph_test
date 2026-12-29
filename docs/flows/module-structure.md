@@ -76,7 +76,7 @@ flowchart TD
 | `llm.output_parser` | `clean_response`、`streamable_text`、`may_be_wrapped`；`to_taiwan`（OpenCC `s2tw`）、`complete_clauses` | 純 |
 | `history_store` | 連續對話模式的原文存檔 `load`、`save`、`clear`；`write_replacing`、`set_aside` 供兩份存檔共用 | 檔案 IO |
 | `affect_store` | 連續對話模式的六欄情緒存檔 `load`、`save`、`clear` | 檔案 IO |
-| `logger` | 寫 `logs/error.log`、`logs/prompts.md` | 檔案 IO |
+| `logger` | 寫 `logs/runtime/error.log`、`logs/runtime/prompts.md` | 檔案 IO |
 | `events`、`tracking` | 事件與作息規則、追蹤更新及素材 | 純計算，organize 另有模型請求 |
 | `runtime` | 常駐佇列、背景整理、生命與追蹤存檔、情境回放 | asyncio、檔案 |
 | `scenarios` | `CASES` 六短兩長情境台詞 | 純 |
@@ -111,14 +111,17 @@ flowchart TD
 
 ### M.4 外部資源
 
+本機日誌依用途分目錄，手動重新導向也遵循此規則。執行日誌放 `logs/runtime/`，舊記憶摘要放 `logs/memory/`，測試與靜態檢查分放 `logs/tests/`、`logs/lint/`，離線回放放 `logs/replay/`，驗收報告放 `logs/acceptance/`（v3 專項放 `logs/acceptance/v3/`）。同一項目沿用固定檔名。
+
 | 資源 | 寫入者 | 說明 |
 |---|---|---|
-| `logs/error.log` | `logger.log_error` | 例外紀錄 |
-| `logs/prompts.md` | `logger.log_prompt` | 每輪輸入、回覆與結果、六欄與變化、念頭、實際後端／模型／溫度／串流、請求次數、六欄推論與首字、總耗時 |
+| `logs/runtime/life.log` | `main.main` | 主動發話決策 |
+| `logs/runtime/error.log` | `logger.log_error` | 例外紀錄 |
+| `logs/runtime/prompts.md` | `logger.log_prompt` | 每輪輸入、回覆與結果、六欄與變化、念頭、實際後端／模型／溫度／串流、請求次數、六欄推論與首字、總耗時 |
 | `data/life_state.json`、`data/tracks.json` | `runtime.store` | 作息、聯絡排程與追蹤原話，未加密 |
 | `data/chat_history.json`（不進版控） | `history_store.save` | 選單 3 最近 20 輪對話原文，未加密；`reset` 會刪除 |
 | `data/affect_state.json`（不進版控） | `affect_store.save` | 選單 3 的六欄、底色層、時間與級別；`reset` 會刪除 |
-| 遠端 vLLM（OpenAI 相容 `/v1/chat/completions`） | `providers.VllmProvider` | `urllib` 直連、SSE 串流；時限與重試見 [turn-pipeline F](turn-pipeline.md) |
+| 遠端 vLLM（OpenAI 相容 `/v1/chat/completions`） | `providers.VllmProvider` | `llm.transport` 以 `http.client` 直連，使用系統代理時走 `urllib`，單併發 SSE 串流；時限與重試見 [turn-pipeline F](turn-pipeline.md) |
 | Google AI Studio（`google-genai`） | `providers.GoogleAIStudioProvider` | 串流；逾時取本輪剩餘時間，伺服器端期限（`X-Server-Timeout`）最少 10 秒。SDK 的逾時只限單次讀取 |
 | `AI_models/`（只讀，不進版控） | `perception.*` | `x-asr-zh-tw-en-streaming-ft75m/`（ASR）、`silero-vad/`（VAD）、`smart-turn-v3/`（判停）、`rushia_emotion/`（六欄 fp32，見[交接頁](../plans/completed/2026-12-25-rushia-emotion-model.md)）；來源、sha256、授權見 [計畫書](../plans/completed/2026-12-14-voice-stt-smart-turn.md) §1.1、§5 |
 

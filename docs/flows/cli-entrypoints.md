@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart TD
-    Start["main.main"] --> Logs["logger.init_logs<br/>建立 logs/ 與 error.log、prompts.md"]
+    Start["main.main"] --> Logs["logger.init_logs<br/>建立 logs/runtime/ 與 error.log、prompts.md"]
     Logs --> Key{"providers.validate_backend 通過"}
     Key -- "否：後端未知、必填設定空白" --> Stop["❌ 印出缺少的設定並結束"]
     Key -- "是" --> Arg{"sys.argv 含 --continuous"}
@@ -44,7 +44,7 @@ flowchart TD
     Start --> Invoke["graph.invoke<br/>appraise、respond、writeback"]
     Invoke -. "每段文字" .-> Emit["_ReplyView.emit<br/>印出；第一段時記 ttfb_ms"]
     Invoke --> Finish["_ReplyView.finish<br/>寫入 ttfb_ms、total_ms"]
-    Finish --> Log["main._log_turn 寫 logs/prompts.md"]
+    Finish --> Log["main._log_turn 寫 logs/runtime/prompts.md"]
     Log --> Show["印出 expression.describe 與記憶輪數<br/>六欄沒有結果、回覆中斷或失敗時另加系統提示"]
     Show --> Mode{"模式 3"}
     Mode -- "否" --> Done["⏭️ 不存檔"]
@@ -65,6 +65,6 @@ flowchart TD
 
 `runtime.loop.Loop` 等下一個到期時間或新輸入。新輸入取消尚未送出的主動台詞，正在串流的文字回覆照常完成。詳見[事件手冊](../guides/event-handbook.md)。
 
-完整回覆後登記原話，第一次短沉默或累積 15 輪時才整理。背景模型有 10 秒時限且不重試，失敗或道別後這段沉默不再主動開口。同步供應商請求取消後可能仍在執行緒內結束，結果不再採用。生命事件只取用六欄消退後的表達，不寫入六欄。
+完整回覆後登記原話，第一次短沉默或累積 15 輪時才整理。背景模型有 10 秒時限且不重試，失敗或道別後這段沉默不再主動開口。取消時會中止該背景工作持有的 vLLM 直連 socket。DNS 查詢、建連中或走代理時可能仍需等執行緒結束，遲到的結果不採用。生命事件只取用六欄消退後的表達，不寫入六欄。
 
-`data/life_state.json` 與 `data/tracks.json` 同為本機明文。追蹤最多 100 筆，`forget` 只刪除事項，原始聊天仍按 20 輪保留。日誌 `logs/life.log` 記錄主動決策原因。
+`data/life_state.json` 與 `data/tracks.json` 同為本機明文。追蹤最多 100 筆，`forget` 只刪除事項，原始聊天仍按 20 輪保留。日誌 `logs/runtime/life.log` 記錄主動決策原因。
