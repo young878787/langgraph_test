@@ -19,7 +19,7 @@ class AgentConfig:
     # 一輪回覆的總時限，含重試。
     turn_timeout_seconds: float = 30.0
     # vLLM 的第一段文字超過這個時間沒到就放棄；同樣含重試。
-    first_text_timeout_seconds: float = 2.5
+    first_text_timeout_seconds: float = 15.0
     # 只防模型停不下來；長度由提示詞的句數規則決定（最多 4 句，每句 30 字）。
     max_output_tokens: int = 200
     memory_enabled: bool = True

@@ -56,7 +56,7 @@ skills-lock.json
 *.AGENTS.md
 # Logs
 *.log
-logs/*.md
+/logs/
 
 # 本機對話存檔
 /data/

@@ -6,8 +6,7 @@ from typing import Optional
 
 from agent.affect.expression import LABELS, describe
 
-# 日志文件路径
-LOG_DIR = Path(__file__).parent.parent.parent / "logs"
+LOG_DIR = Path(__file__).parent.parent.parent / "logs" / "runtime"
 ERROR_LOG = LOG_DIR / "error.log"
 PROMPT_MD = LOG_DIR / "prompts.md"
 

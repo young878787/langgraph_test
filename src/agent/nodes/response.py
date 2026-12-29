@@ -81,7 +81,7 @@ def generate_response(
     started = time.monotonic()
     finish_by = started + config.turn_timeout_seconds
     first_text_by = (
-        started + config.first_text_timeout_seconds
+        min(finish_by, started + config.first_text_timeout_seconds)
         if provider.limits_first_text
         else finish_by
     )
@@ -120,7 +120,8 @@ def generate_response(
         else "ok",
         "response_error": error,
         "raw_llm_response": reply.raw,
-        "thought": turn_thought(expression) + state.get("scene", ""),
+        "thought": turn_thought(expression, state.get("restriction", ""))
+        + state.get("scene", ""),
         "llm_backend": type(provider).__name__,
         "llm_model": model_name(config),
         "llm_attempts": attempts,

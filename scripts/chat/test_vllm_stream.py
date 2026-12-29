@@ -1,7 +1,9 @@
 """vLLM 串流：真的 HTTP 連線到本機假 SSE 伺服器，驗證切塊、空回應、首字逾時、中途斷線與錯誤狀態碼。"""
 from __future__ import annotations
 
+import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +13,8 @@ from support import REPLY, VLLM_ENV, FakeAppraiser, sse
 
 from agent.config import AgentConfig
 from agent.graph import build_graph, new_state
+from agent.llm.providers import ProviderError, get_provider
+from agent.llm.transport import run_background
 
 SAFETY = 8  # 只防測試卡死；正常不會等到
 
@@ -18,6 +22,8 @@ SAFETY = 8  # 只防測試卡死；正常不會等到
 class VllmStreamTests(unittest.TestCase):
     def setUp(self) -> None:
         self.released, self.requests = threading.Event(), 0
+        self.ports = []
+        self.arrived = threading.Event()
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -31,10 +37,14 @@ class VllmStreamTests(unittest.TestCase):
 
             def answer(self) -> None:
                 self.rfile.read(int(self.headers["Content-Length"]))
+                test.ports.append(self.client_address[1])
                 test.requests += 1
+                test.arrived.set()
                 step = test.steps[min(test.requests, len(test.steps)) - 1]
                 self.send_response(step.get("status", 200))
                 self.send_header("Transfer-Encoding", "chunked")
+                if not step.get("reuse"):
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 for piece in step["pieces"]:
                     if piece is None:
@@ -51,7 +61,9 @@ class VllmStreamTests(unittest.TestCase):
                     self.wfile.write(b"0\r\n\r\n")
                     # 等用戶端讀完並關閉；伺服器先關的話，Windows 偶爾會重設連線、丟掉還沒讀的資料。
                     self.connection.settimeout(SAFETY)
-                    self.rfile.read(1)
+                    if not step.get("reuse"):
+                        self.close_connection = True
+                        self.rfile.read(1)
 
             def log_message(self, *args) -> None:
                 pass
@@ -98,6 +110,74 @@ class VllmStreamTests(unittest.TestCase):
         self.steps = ({"pieces": [sse("哼，前半句", done=False), None, sse("，後半句。")]},)
         state = build_graph(AgentConfig(), emit, FakeAppraiser()).invoke({**new_state(AgentConfig()), "user_input": "你好"})
         self.assertEqual((early[0], state["response"]), (False, "哼，前半句，後半句。"))
+
+    @staticmethod
+    def request_text(seconds):
+        deadline = time.monotonic() + seconds
+        return "".join(get_provider(AgentConfig()).stream([], 0, 30, deadline, deadline))
+
+    def test_keep_alive_across_providers(self):
+        self.steps = ({"pieces": [sse(REPLY)], "reuse": True},)
+        for _ in range(2):
+            self.assertEqual(self.request_text(SAFETY), REPLY)
+        self.assertEqual(len(self.ports), 2)
+        self.assertEqual(len(set(self.ports)), 1)
+
+    def test_queued_request_cannot_open_a_second_connection(self):
+        self.steps = ({"pieces": [None, sse(REPLY)]},)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.request_text, SAFETY)
+            try:
+                self.assertTrue(self.arrived.wait(SAFETY))
+                with self.assertRaisesRegex(ProviderError, "排隊"):
+                    self.request_text(0.15)
+                self.assertEqual(self.requests, 1)
+            finally:
+                self.released.set()
+            self.assertEqual(first.result(timeout=SAFETY), REPLY)
+
+    def test_cancelled_stream_releases_the_slot(self):
+        self.steps = ({"pieces": [None, sse("遲到")]}, {"pieces": [sse(REPLY)]})
+
+        async def run():
+            pending = asyncio.create_task(run_background(self.request_text, SAFETY))
+            self.assertTrue(await asyncio.to_thread(self.arrived.wait, SAFETY))
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            self.assertEqual(await asyncio.to_thread(self.request_text, 2), REPLY)
+            self.assertEqual(self.requests, 2)
+
+        asyncio.run(run())
+
+    def test_cancelled_waiter_never_sends_a_stale_request(self):
+        self.steps = ({"pieces": [None, sse(REPLY)]}, {"pieces": [sse(REPLY)]})
+        queued = threading.Event()
+        exited = threading.Event()
+
+        def stale():
+            queued.set()
+            try:
+                self.request_text(SAFETY)
+            finally:
+                exited.set()
+
+        async def run():
+            first = asyncio.create_task(asyncio.to_thread(self.request_text, SAFETY))
+            self.assertTrue(await asyncio.to_thread(self.arrived.wait, SAFETY))
+            pending = asyncio.create_task(run_background(stale))
+            try:
+                self.assertTrue(await asyncio.to_thread(queued.wait, SAFETY))
+                pending.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
+            finally:
+                self.released.set()
+            self.assertEqual(await first, REPLY)
+            self.assertTrue(await asyncio.to_thread(exited.wait, SAFETY))
+            self.assertEqual(self.requests, 1)
+
+        asyncio.run(run())
 
     def test_empty_reply_is_retried_once(self) -> None:
         state = self.turn({"pieces": [sse()]}, {"pieces": [sse(REPLY)]})

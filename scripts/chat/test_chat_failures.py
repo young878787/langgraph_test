@@ -110,6 +110,22 @@ class VentTests(unittest.TestCase):
 
 
 class DeadlineTests(unittest.TestCase):
+    def run_with_short_deadline(self):
+        config = AgentConfig(first_text_timeout_seconds=2.5)
+        return build_graph(config).invoke({**new_state(config), "user_input": "你好"})
+
+    def test_slow_first_text_uses_extended_default(self):
+        clock = FakeClock()
+
+        def slow(payload, timeout):
+            self.assertGreater(timeout, 3)
+            clock.now += 3
+            return REPLY
+
+        with isolated(FakeHttp(reply=slow), clock=clock):
+            result = run_turn(new_state(AgentConfig()))
+        self.assertEqual((result["response"], result["llm_attempts"]), (REPLY, 1))
+
     def test_silence_is_given_up_at_the_first_text_limit(self) -> None:
         clock = FakeClock()
 
@@ -120,7 +136,7 @@ class DeadlineTests(unittest.TestCase):
         http_ = FakeHttp(reply=hang)
         with isolated(http_, clock=clock):
             start = clock.now
-            state = run_turn(new_state(AgentConfig()))
+            state = self.run_with_short_deadline()
         self.assertEqual((state["response"], len(http_.payloads)), ("", 1))
         self.assertAlmostEqual(clock.now - start, 2.5)
 
@@ -134,7 +150,7 @@ class DeadlineTests(unittest.TestCase):
 
         with isolated(FakeHttp(reply=slow_failure), clock=clock):
             start = clock.now
-            run_turn(new_state(AgentConfig()))
+            self.run_with_short_deadline()
         self.assertEqual(timeouts, [2.5, 0.5])
         self.assertAlmostEqual(clock.now - start, 2.5)
 
@@ -145,7 +161,7 @@ class DeadlineTests(unittest.TestCase):
                 return super().read1(size) or b": keep-alive\n"
 
         with isolated(FakeHttp(reply=lambda payload, timeout: Dripping(first)), clock=clock):
-            return run_turn(new_state(AgentConfig()))
+            return self.run_with_short_deadline()
 
     def test_keep_alives_do_not_count_as_text(self) -> None:
         clock = FakeClock()
@@ -197,9 +213,11 @@ class SettingsTests(unittest.TestCase):
             for argv in (["main.py"], ["main.py", "--continuous"]):
                 with self.subTest(env=env, argv=argv):
                     http_, out = FakeHttp(), io.StringIO()
-                    with isolated(http_, env=env), patch("builtins.input", side_effect=AssertionError("不該進選單")), \
+                    with isolated(http_, env=env) as folder, patch("builtins.input", side_effect=AssertionError("不該進選單")), \
                             patch("sys.argv", argv), redirect_stdout(out):
                         main.main()
+                        for name in ("error.log", "prompts.md", "life.log"):
+                            self.assertTrue((folder / name).is_file(), name)
                     self.assertIn("❌", out.getvalue())
                     self.assertEqual(http_.payloads, [])
 

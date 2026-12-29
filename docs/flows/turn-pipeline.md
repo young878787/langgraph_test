@@ -76,8 +76,8 @@ flowchart TD
 - **一律轉成臺灣繁體**：每個子句送出前都用 OpenCC `s2tw` 轉換，顯示、歷史與存檔是同一份轉換後的文字；`raw_llm_response` 保留模型原文。`s2tw` 把輸入當成簡體，本來就正確的「不准」也會變成「不準」。
 - **失敗不說話**（契約 C15）：沒有罐頭台詞；空內容、逾時、斷線、HTTP 錯誤都是 `providers.ProviderError`。
 - 可重試：空內容、連線錯誤、沒有正常結尾、HTTP 429／500／502／503／504。最多 `response.MAX_ATTEMPTS`（2）次，不等待，共用同一時限。逾時與其他 HTTP 錯誤不重試。
-- 時限：整輪 `AgentConfig.turn_timeout_seconds`（30 秒）；第一段模型文字 `AgentConfig.first_text_timeout_seconds`（2.5 秒），只用於 `limits_first_text` 為 True 的 vLLM。Google 只受整輪時限。
-- vLLM 用 SSE：每次讀取前把連線的讀取逾時改成剩餘時間；收到 `[DONE]` 才算正常結束，keep-alive 不算文字。
+- 時限：整輪 `AgentConfig.turn_timeout_seconds`（30 秒）；第一段模型文字 `AgentConfig.first_text_timeout_seconds`（15 秒，含排隊、連線與重試），只用於 `limits_first_text` 為 True 的 vLLM。Google 只受整輪時限。回放的首字 P95 驗收門檻仍是 3 秒。
+- vLLM 用 SSE：每次讀取前把連線的讀取逾時改成剩餘時間；收到 `[DONE]` 才算正常結束，keep-alive 不算文字。同一程序內的聊天、主動發話、背景整理共用一個名額，逐次執行到串流關閉。直連時只重用同來源且已讀完 HTTP 回應的連線；中斷、逾時或伺服器要求關閉就捨棄。背景整理仍限 10 秒、不重試。
 - `streamed` 只在文字真的分段送出時為 True。`AgentConfig.max_output_tokens`（200）只防模型停不下來；長度由念頭後的句數規則決定。
 
 ## G. writeback：狀態回寫
@@ -97,3 +97,4 @@ flowchart TD
 
 - 說出口的比例：完整送出是 1；中斷時＝已講完的句數 ÷ 本輪最少句數，最多 1（初值，見六欄計畫 §5）。
 - `conversation_history` 保留原文，不做摘要。v2 可讀 v1，待整理的原話附 pending_at，主動台詞附 event、at，組請求才合併相鄰 assistant。另在本句附上最多 3 筆已核對原話的 `<memory>`，不含已結案、封鎖或問過的事項。
+- 相隔至少 3 小時再碰面，到期事項優先。沒有到期事項時，只在請求內標出新對話起點，單純問候只接她自己的近況。使用者主動重提仍可查閱原文。沉默後的主動發話只使用本段對話，遇到長間隔、結案或封鎖就重新起算。

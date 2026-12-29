@@ -8,6 +8,7 @@ from unittest.mock import patch
 import support  # noqa: F401
 
 from agent import history_store
+from agent.affect.cards import CLOSING
 from agent.events import life
 from agent.runtime import store
 from agent.runtime.replay import Replay, START, replay
@@ -52,6 +53,42 @@ class Contact(unittest.TestCase):
 
 
 class Offline(unittest.IsolatedAsyncioTestCase):
+    async def test_return_after_closure(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(history_store, "HISTORY_PATH", Path(tmp) / "chat.json"),
+        ):
+            run = Replay("L2", False, lambda s: None)
+            requests = []
+            stream = run.provider.stream
+
+            def capture(messages, *args):
+                requests.append(messages)
+                yield from stream(messages, *args)
+
+            run.provider.stream = capture
+            self.assertTrue(await run.run())
+            self.assertEqual(run.session.tracks[0]["status"], "closed")
+            self.assertEqual(run.answers[-1][1]["memory"], "")
+            last = requests[-1][-1]["content"]
+            self.assertIn("拔完了", str(requests[-1][1:-1]))
+            self.assertNotIn("想多問一點", last)
+            self.assertTrue(last.startswith("（先前對話已結束，以下為新對話。）\n早\n"))
+            self.assertIn("問候語＋我自己的現況", last.split("</turn_guidance>")[0])
+            self.assertTrue(last.endswith(CLOSING))
+            self.assertNotIn("想多問一點", run.answers[-1][1]["thought"])
+
+            # 回來後繼續沉默，換話題不能從前一段對話撿回結案原文。
+            requests.clear()
+            await run.until(run.now + 600)
+            self.assertEqual(len(requests), 3)
+            self.assertNotIn("拔完了", str(requests))
+            self.assertNotIn("牙醫", str(requests))
+            run.now += 4 * 3600
+            await run.session.handle("我昨天跟你說拔完後怎麼了？")
+            self.assertIn("拔完了，臉腫得像包子", str(requests[-1][1:-1]))
+            self.assertNotIn("這次自然問一次進展", requests[-1][-1]["content"])
+
     async def test_overdue_once_then_reset(self):
         with (
             tempfile.TemporaryDirectory() as tmp,

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 import time
 from dataclasses import replace
@@ -65,8 +66,14 @@ def main() -> int:
     parser.add_argument("--limit", type=int, help="每一段只跑前幾句")
     parser.add_argument("--repeat", type=int, default=1, help="整段重跑幾次；crisis 不適用")
     parser.add_argument("--with-response", action="store_true", help="用 .env 的後端產生回覆")
-    parser.add_argument("--verbose", action="store_true", help="加印念頭")
+    parser.add_argument("--verbose", action="store_true", help="加印念頭與 vLLM 串流時間")
     args = parser.parse_args()
+
+    if args.verbose and args.with_response:
+        stream_log = logging.getLogger("agent.llm")
+        if not stream_log.handlers:
+            stream_log.addHandler(logging.StreamHandler())
+        stream_log.setLevel(logging.INFO)
 
     config = AgentConfig()
     if not args.with_response:

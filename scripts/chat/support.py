@@ -40,7 +40,7 @@ class FakeResponse(io.BytesIO):
 
 
 class FakeHttp:
-    """取代 urlopen，記下送出的 payload。
+    """取代 open_sse，記下送出的 payload。
 
     reply：字串＝逐字串流的內容；bytes＝原始回應；Exception＝拋出；callable(payload, timeout)＝自訂；串列＝依次使用。
     """
@@ -102,7 +102,7 @@ def isolated(http=None, env=None, clock: FakeClock | None = None, appraiser: Fak
         stack.enter_context(patch.dict("os.environ", {**clean, **(VLLM_ENV if env is None else env)}, clear=True))
         appraiser = appraiser or FakeAppraiser()
         stack.enter_context(patch.object(rushia_appraisal, "shared_appraiser", lambda: appraiser))
-        stack.enter_context(patch("urllib.request.urlopen", http or FakeHttp()))
+        stack.enter_context(patch("agent.llm.transport.open_sse", http or FakeHttp()))
         clock = clock or FakeClock()
         stack.enter_context(patch("time.sleep", clock.sleep))
         stack.enter_context(patch("time.monotonic", clock.monotonic))

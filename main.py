@@ -14,7 +14,7 @@ src_path = project_root / "src"
 if str(src_path) not in sys.path:
     sys.path.insert(0, str(src_path))
 
-from agent import affect_store, history_store
+from agent import affect_store, history_store, logger
 from agent.affect.expression import describe
 from agent.config import AgentConfig
 from agent.graph import build_graph, new_state
@@ -223,13 +223,26 @@ def chat(memory: bool):
 def main():
     init_logs()
     runtime_log = logging.getLogger("agent.runtime")
+    handler = None
+    previous_level = runtime_log.level
     if not runtime_log.handlers:
         try:
-            runtime_log.addHandler(logging.FileHandler(project_root / "logs" / "life.log", mode="w", encoding="utf8"))
+            handler = logging.FileHandler(logger.LOG_DIR / "life.log", mode="w", encoding="utf8")
+            runtime_log.addHandler(handler)
             runtime_log.setLevel(logging.INFO)
         except OSError:
             print("生命事件紀錄無法寫入。")
-    print("📝 日誌系統已初始化 (logs/error.log, logs/prompts.md)")
+    try:
+        _run_cli()
+    finally:
+        if handler is not None:
+            runtime_log.removeHandler(handler)
+            handler.close()
+            runtime_log.setLevel(previous_level)
+
+
+def _run_cli():
+    print("📝 日誌系統已初始化 (logs/runtime/)")
 
     try:
         validate_backend(AgentConfig())
