@@ -78,6 +78,10 @@ WANTS_CARDS = {
     MIDDLE: "",
     HIGH: "她還想繼續聊，想多問一點或多說一點。",
 }
+TURN_RULE_RETURN = (
+    "若只是打招呼，只回一句，格式限「問候語＋我自己的現況。」"
+    "若有其他內容，只回應這次的話；對方主動重提時才接回舊事。"
+)
 TURN_RULE_SENTENCES = {
     LOW: "這一則 1～2 句。",
     MIDDLE: "這一則 2～3 句。",
@@ -96,7 +100,7 @@ def _feeling(expression: Expression) -> str:
     return f"{texts[0]}，心裡還夾著{SECONDARY_CARDS[expression.cards[1][0]]}。"
 
 
-def turn_thought(expression: Expression) -> str:
+def turn_thought(expression: Expression, restriction: str = "") -> str:
     """這一輪的念頭：最多四句敘事，不含數值與欄位名。"""
     # 剛過破防門檻時嘴硬還是「高」，但「藏不住了」和「先硬一下」互相矛盾，所以破防時不放後者。
     masking = (
@@ -108,7 +112,12 @@ def turn_thought(expression: Expression) -> str:
         _feeling(expression)
         + (BREAKING_CARD if expression.breaking else "")
         + masking
-        + WANTS_CARDS[expression.wants]
+        # 重新碰面時保留互動意願，避免同時鼓勵追問已結束的話題。
+        + (
+            "她還想繼續聊，等對方挑個話題。"
+            if restriction == TURN_RULE_RETURN and expression.wants == HIGH
+            else WANTS_CARDS[expression.wants]
+        )
     )
 
 
@@ -122,14 +131,20 @@ def turn_request(
     sentences = (
         "這一則只說一句。" if proactive else TURN_RULE_SENTENCES[expression.wants]
     )
-    guidance = f"{turn_thought(expression)}{scene}\n本輪硬規則：\n- {sentences}"
+    if restriction == TURN_RULE_RETURN:
+        user_text = "（先前對話已結束，以下為新對話。）\n" + user_text
+    if restriction:
+        sentences = (
+            f"{restriction}\n- 只有在對方談到具體內容時才套用句數規則：{sentences}"
+        )
+    guidance = (
+        f"{turn_thought(expression, restriction)}{scene}\n本輪硬規則：\n- {sentences}"
+    )
     closing = (
         "只用第一人稱說一句口語台詞，遵守安全底線，不寫旁白、動作或指令。"
         if proactive
         else CLOSING
     )
-    if restriction:
-        closing += "\n安全底線優先。這次回話請遵守：" + restriction
     return f"{user_text}\n<turn_guidance>\n{guidance}\n</turn_guidance>\n{closing}"
 
 

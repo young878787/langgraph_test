@@ -8,6 +8,7 @@ from collections import deque
 from functools import partial
 
 from agent import affect_store, history_store
+from agent.affect.cards import TURN_RULE_RETURN
 from agent.affect.engine import advance
 from agent.affect.expression import express
 from agent.events import dialogue, life
@@ -123,6 +124,7 @@ class Session:
                 self.hook.register(entry["pending_at"], entry["content"])
         self.hours = (config.sleep_hour, config.wake_hour)
         self.turn = 0
+        self.topic_turns = 0
         self.dialogue = dialogue.Dialogue()
         self.events = deque(maxlen=128)
         self.decisions = deque(maxlen=128)
@@ -159,7 +161,6 @@ class Session:
         self.organized = False
         self.batch = False
         self.used = set()
-        self.resolved = False
 
     def leave(self):
         self.event("dialogue.user_left")
@@ -199,6 +200,7 @@ class Session:
         self.writable = True
         self.dirty_history = False
         self.turn = 0
+        self.topic_turns = 0
         self.events.clear()
         self.decisions.clear()
         self.discard()
@@ -239,35 +241,27 @@ class Session:
         self.event("dialogue.user_said", text=text)
         at = self.clock()
         items = select(self.tracks, at)
+        context = self.scene()
+        previous = self.life.last_interaction
+        returning = previous is not None and at - previous >= 3 * 3600
+        if returning:
+            self.topic_turns = 0
+        restriction = ""
         if items and due(items[0], at):
             self.event("life.track_due")
-        context = self.scene()
-        restriction = ""
-        if items and not due(items[0], at):
-            context += "尚未到追蹤時間，這則不要主動問結果。"
-        elif items:
             context += "請直接問到期事項的進展，說出事項名稱，不假設結果。"
-        if not (items and due(items[0], at)) and any(
-            t["status"] in ("closed", "blocked") or t["asked_at"] is not None
-            for t in self.tracks
-        ):
-            restriction = "對方未重提的話題已結案。若對方只打招呼，這次只回一句全新的招呼，禁止追問或提起任何舊事。"
-        previous = self.life.last_interaction
-        if (
-            previous is not None
-            and at - previous >= 3 * 3600
-            and not (items and due(items[0], at))
-        ):
-            context = (
-                f"相隔 {int((at - previous) // 3600)} 小時後重新碰面，露西亞剛在{self.life.scenes[-1]}。"
-                if self.life.scenes and not self.life.asleep
-                else self.scene()
-            )
-            restriction = (
-                "這是全新的對話。對方只是問候時，以同樣的問候開頭，接著只聊露西亞自己現在做的事，用陳述句。"
-                "例如對方說「嗨」，露西亞可以說「嗨，我剛在整理書架，翻到一本好有趣的書。」"
-                "不提對方之前的經歷或身體狀況。若對方直接提問，照實回答。"
-            )
+        else:
+            if returning and self.life.scenes and not self.life.asleep:
+                context = f"隔了一段時間又碰面，露西亞剛在{self.life.scenes[-1]}。"
+            if items:
+                context += "尚未到追蹤時間，這則不要主動問結果。"
+            if returning:
+                restriction = TURN_RULE_RETURN
+            elif any(
+                t["status"] in ("closed", "blocked") or t["asked_at"] is not None
+                for t in self.tracks
+            ):
+                restriction = "對方主動重提時才接回舊事。若只是打招呼，只回一句問候。"
         request = {
             **self.state,
             "memory": memory(items, at),
@@ -294,6 +288,7 @@ class Session:
             self.life, now, *self.hours, self.rng, interaction=True
         )
         if ok:
+            self.topic_turns += 1
             self.mark(items, now, self.state["response"])
             self.state["conversation_history"][-2]["pending_at"] = at
             self.hook.register(at, text)
@@ -326,6 +321,14 @@ class Session:
         self.decisions.append((self.clock(), reason))
         log.info("主動發話 %s", reason)
 
+    def topic_history(self):
+        # 主動發話只用本段對話。使用者主動接話仍有完整的 20 輪原文。
+        if not self.topic_turns:
+            return []
+        return history_store.recent(
+            self.state["conversation_history"], self.topic_turns
+        )
+
     def material(self, contact, items):
         if not self.life.scenes:
             return ""
@@ -347,13 +350,9 @@ class Session:
             )
         if self.step == 1 and items and due(items[0], self.clock()):
             return "換話題，問記憶裡到期的事。"
-        if self.resolved:
+        if not self.topic_turns:
             return "" if self.step == 0 else "換話題，聊自己的興趣，不重提之前的事。"
-        users = [
-            m["content"]
-            for m in self.state["conversation_history"]
-            if m["role"] == "user"
-        ]
+        users = [m["content"] for m in self.topic_history() if m["role"] == "user"]
         fresh = [v for v in reversed(users) if v not in self.used]
         if fresh:
             self.used.add(fresh[0])
@@ -384,10 +383,11 @@ class Session:
                 self.record("整理失敗")
                 self.step = 3
                 return None
-            self.resolved = any(
+            if any(
                 t["status"] in ("blocked", "closed") and t not in self.tracks
                 for t in result[1]
-            )
+            ):
+                self.topic_turns = 0
             self.quiet, self.tracks = result
             log.info("after_reply turn=%s calls=1", self.turn)
             self.organized = True
@@ -435,8 +435,8 @@ class Session:
             "memory": memory(items, now),
         }
         # 長間隔只提供已到期事項。避免模型從過去對話自行提前問結果。
-        if contact or self.resolved:
-            request["conversation_history"] = []
+        request["conversation_history"] = [] if contact else self.topic_history()
+        request["restriction"] = ""
         try:
             async with asyncio.timeout(self.config.turn_timeout_seconds):
                 result = await run_background(self.generate, request, self.config)
