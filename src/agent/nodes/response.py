@@ -81,7 +81,7 @@ def generate_response(
     started = time.monotonic()
     finish_by = started + config.turn_timeout_seconds
     first_text_by = (
-        started + config.first_text_timeout_seconds
+        min(finish_by, started + config.first_text_timeout_seconds)
         if provider.limits_first_text
         else finish_by
     )

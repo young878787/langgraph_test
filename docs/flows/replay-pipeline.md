@@ -6,7 +6,9 @@
 ## J. 一段重播
 
 預設用 mock 後端，加 `--with-response` 才用 `.env` 的後端打外部 LLM。六欄模型一律是真的。
-參數：`--scenario`（`short`、`long-chat`、`long`、`crisis`）、`--text`（可重複）、`--limit`、`--repeat`、`--with-response`、`--verbose`（加印念頭）。
+參數：`--scenario`（`short`、`long-chat`、`long`、`crisis`）、`--text`（可重複）、`--limit`、`--repeat`、`--with-response`、`--verbose`（加印念頭，搭配 `--with-response` 也在 stderr 印出 vLLM 時間）。
+
+`reuse` 表示沿用 HTTP 連線。每次請求的 `wait_ms` 是排隊時間，`first_ms` 是從請求開始到模型第一段文字（含排隊，無文字記 -1），`total_ms` 是整次請求，`done` 表示有無收到 SSE 結束標記。這和包含六欄推論、等到完整子句才顯示的首字延遲分開計算。
 
 ```mermaid
 flowchart TD

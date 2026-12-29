@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import time
@@ -12,6 +13,7 @@ from google import genai
 from google.genai import errors, types
 
 from agent.config import AgentConfig
+from agent.llm import transport
 
 RETRYABLE_HTTP_CODES = (429, 500, 502, 503, 504)
 GOOGLE_BACKENDS = ("google", "google_ai_studio", "gemini")
@@ -27,13 +29,6 @@ class ProviderError(RuntimeError):
     def __init__(self, message: str, retryable: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
-
-
-def _time_left(deadline: float) -> float:
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise TimeoutError("已超過時限")
-    return left
 
 
 class LLMProvider:
@@ -75,6 +70,7 @@ class VllmProvider(LLMProvider):
         }
         headers = {
             "Content-Type": "application/json",
+            "Accept": "text/event-stream",
             "User-Agent": "LangGraph-Agent/1.0",
         }
         if self.api_key:
@@ -83,19 +79,27 @@ class VllmProvider(LLMProvider):
 
     @staticmethod
     def _limit_next_read(response, seconds: float) -> None:
-        """urlopen 的 timeout 固定限制每次讀取；改成剩餘時間，等第一段文字時才不會超過時限。"""
+        """socket 的 timeout 固定限制每次讀取；改成剩餘時間，等第一段文字時才不會超過時限。"""
         sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
         if sock is not None:
             sock.settimeout(seconds)
 
     def stream(self, messages, temperature, max_tokens, first_text_by, finish_by) -> Iterator[str]:
+        started = time.monotonic()
+        first = None
+        wait_ms = None
         got_text = finished = False
         try:
             request = self._request(messages, temperature, max_tokens)
-            with urllib.request.urlopen(request, timeout=_time_left(first_text_by)) as response:
+            with transport.single_request(first_text_by) as wait_ms, transport.open_sse(
+                request, timeout=transport.remaining(first_text_by)
+            ) as response:
+                if not 200 <= response.status < 300:
+                    detail = response.read(300).decode("utf8", errors="replace")
+                    raise ProviderError(f"HTTP {response.status}: {detail}", retryable=response.status in RETRYABLE_HTTP_CODES)
                 buffer = b""
                 while not finished:
-                    self._limit_next_read(response, _time_left(finish_by if got_text else first_text_by))
+                    self._limit_next_read(response, transport.remaining(finish_by if got_text else first_text_by))
                     data = response.read1(65536)
                     if not data:
                         break
@@ -113,16 +117,30 @@ class VllmProvider(LLMProvider):
                         for choice in chunk.get("choices") or []:
                             text = (choice.get("delta") or {}).get("content")
                             if text:
+                                if not got_text:
+                                    first = time.monotonic()
                                 got_text = True
                                 yield text
         except ProviderError:
             raise
+        except InterruptedError as e:
+            raise ProviderError("請求中止") from e
         except urllib.error.HTTPError as e:
             raise ProviderError(f"HTTP {e.code}: {_error_body(e)}", retryable=e.code in RETRYABLE_HTTP_CODES) from e
         except TimeoutError as e:
+            if wait_ms is None:
+                raise ProviderError("模型排隊逾時") from e
             raise ProviderError(f"{'回覆' if got_text else '第一段文字'}逾時") from e
         except Exception as e:
             raise ProviderError(f"{type(e).__name__}: {e}", retryable=True) from e
+        finally:
+            elapsed = (time.monotonic() - started) * 1000
+            logging.getLogger(__name__).info(
+                "wait_ms=%.1f first_ms=%.1f total_ms=%.1f done=%d",
+                elapsed if wait_ms is None else wait_ms,
+                -1 if first is None else (first - started) * 1000,
+                elapsed, finished,
+            )
         if not finished:
             raise ProviderError("連線在回覆結束前中斷", retryable=True)
 
@@ -148,7 +166,7 @@ class GoogleAIStudioProvider(LLMProvider):
             for m in turns
         ]
         try:
-            timeout = _time_left(finish_by)
+            timeout = transport.remaining(finish_by)
             server_timeout = max(GOOGLE_MIN_SERVER_TIMEOUT_SECONDS, math.ceil(timeout))
             config = types.GenerateContentConfig(
                 temperature=temperature,
@@ -162,7 +180,7 @@ class GoogleAIStudioProvider(LLMProvider):
             for chunk in self.client.models.generate_content_stream(model=self.model, contents=contents, config=config):
                 if chunk.text:
                     yield chunk.text
-                _time_left(finish_by)
+                transport.remaining(finish_by)
         except errors.APIError as e:
             raise ProviderError(f"{type(e).__name__}: {e}", retryable=e.code in RETRYABLE_HTTP_CODES) from e
         except Exception as e:

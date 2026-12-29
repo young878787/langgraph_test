@@ -1,6 +1,8 @@
 import asyncio
 import logging
 
+from agent.llm.transport import run_background
+
 
 class AfterReply:
     def __init__(self, organize):
@@ -20,7 +22,7 @@ class AfterReply:
         self.calls += 1
         try:
             async with asyncio.timeout(10):
-                result = await asyncio.to_thread(
+                result = await run_background(
                     self.organize, list(self.pending), list(tracks)
                 )
         except Exception as exc:

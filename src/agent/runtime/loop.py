@@ -13,6 +13,7 @@ from agent.affect.expression import express
 from agent.events import dialogue, life
 from agent.events.base import Event
 from agent.graph import new_state
+from agent.llm.transport import run_background
 from agent.nodes.response import generate_response
 from agent.tracking.organize import organize
 from agent.tracking.tracks import due, memory, select
@@ -438,7 +439,7 @@ class Session:
             request["conversation_history"] = []
         try:
             async with asyncio.timeout(self.config.turn_timeout_seconds):
-                result = await asyncio.to_thread(self.generate, request, self.config)
+                result = await run_background(self.generate, request, self.config)
         except Exception as exc:
             log.warning("主動生成失敗 %s", type(exc).__name__)
             result = {"response_outcome": "failed", "response": ""}
