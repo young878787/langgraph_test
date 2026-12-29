@@ -1,11 +1,12 @@
 import random
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-import support  # noqa: F401
+from support import MARK, running, spoken
 
 from agent import history_store
 from agent.affect.cards import CLOSING
@@ -103,6 +104,58 @@ class Offline(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(run.session.life.unanswered, 1)
             await run.session.handle("回來了")
             self.assertEqual(run.session.life.unanswered, 0)
+
+    def at(self, day, *clock):
+        return datetime(2026, 12, day, *clock).timestamp()
+
+    async def test_contact_near_bedtime(self):
+        """到期前後跨過 23:00 的聯絡：備好也不送，另選時間；23:00 後到期的等醒來。"""
+
+        def say(messages):
+            if messages[-1]["content"].startswith(MARK) and slow:
+                run.now += 15
+
+        wake = self.at(24, 7)
+        for clock, slow, made, sent in (
+            ((22, 59, 58), False, self.at(23, 22, 59, 48), [self.at(23, 22, 59, 58)]),
+            ((22, 59, 58), True, self.at(23, 22, 59, 48), []),
+            ((23, 0, 2), False, wake, [wake]),
+        ):
+            with self.subTest(clock=clock, slow=slow), running(say) as run:
+                contact = self.at(23, *clock)
+                run.session.life = replace(run.session.life, contact=contact)
+                await run.until(max(made, wake - 1))
+                self.assertEqual([t for t, _ in run.lines], [made])
+                self.assertEqual([m["at"] for m in spoken(run)], sent)
+                self.assertEqual(run.session.life.unanswered, len(sent))
+                self.assertFalse(life.sleeping(run.session.life.contact, 23, 7))
+
+    async def test_contact_at_wake(self):
+        with running() as run:
+            wake = self.at(24, 7)
+            run.session.life = replace(run.session.life, contact=wake)
+            await run.until(wake - 0.1)
+            self.assertEqual(run.lines, [])
+            await run.until(wake)
+            self.assertEqual([t for t, _ in run.lines], [wake])
+            self.assertEqual([m["at"] for m in spoken(run)], [wake])
+
+    async def test_silence_near_bedtime(self):
+        for start, made, sent in (
+            (self.at(23, 22, 59, 20), [], []),
+            (self.at(23, 22, 59, 10), [35], [45]),
+            (self.at(24, 6, 59, 20), [40, 110, 290], [45, 120, 300]),
+            (self.at(24, 3), [], []),
+        ):
+            with (
+                self.subTest(start=datetime.fromtimestamp(start)),
+                running(lambda messages: None) as run,
+            ):
+                run.now = start
+                await run.session.handle("嗨")
+                await run.until(start + 600)
+                self.assertEqual([t - start for t, _ in run.lines], made)
+                self.assertEqual([m["at"] - start for m in spoken(run)], sent)
 
 
 if __name__ == "__main__":

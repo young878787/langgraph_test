@@ -34,6 +34,8 @@ class Replies(MockProvider):
                 if "牙醫" in messages[-1]["content"]
                 else "上次說的事情進行得怎樣了？"
             )
+        elif "只自言自語" in messages[-1]["content"]:
+            yield f"第{self.index}次數窗外的雨聲。"
         else:
             yield f"第{self.index}句我有仔細聽到啦。"
             yield "你說的細節還真有意思。"
@@ -125,10 +127,9 @@ class Replay:
         # 下一個期限取決於這次送達與否。
         while self.now + self.session.delay() <= target:
             self.now += self.session.delay()
-            pending = await self.session.due()
-            await self.session.deliver(pending)
-            if pending and self.session.decisions[-1][1] == pending[0]:
-                self.auto.append((self.now, pending[0], pending[1]["response"]))
+            await self.session.prepare()
+            if sent := await self.session.deliver():
+                self.auto.append((self.now, *sent))
         self.now = target
 
     async def burst(self, lines):
