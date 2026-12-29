@@ -2,7 +2,7 @@
 
 目標與邊界見[專案契約](docs/guides/project-contract.md)；本頁只列分層，流程與模組細節見 [docs/flows](docs/flows/README.md)。
 
-對話、生命週期與追蹤的決策見 [ADR 0010](docs/decisions/0010-dialogue-life.md)，交付範圍見 [v3.0 結案計畫](docs/plans/completed/AI_VT_v3.0/AI_VT_v3.0.md)。
+對話、生命週期與追蹤的決策見 [ADR 0010](docs/decisions/0010-dialogue-life.md)，交付範圍見 [v3.0 結案計畫](docs/plans/completed/AI_VT_v3.0/AI_VT_v3.0.md)。主動發話的預備與到期確認見 [ADR 0011](docs/decisions/0011-prepared-proactive-lines.md)。
 
 ## 分層
 
@@ -20,5 +20,5 @@
 
 | 指標 | 目標 | 現況 |
 |---|---|---|
-| 文字首字 | P95 < 3 秒 | 2.11 秒（2026-12-27，真 vLLM 58 輪） |
+| 文字首字 | P95 < 3 秒 | 2.11 秒（2026-12-27，真 vLLM 58 輪）；4.20 秒（2026-12-29，遠端偏慢時 20 輪），待重量 |
 | 首段聲音 | < 2 秒（契約） | TTS 尚未接上 |
