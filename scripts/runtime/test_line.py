@@ -665,7 +665,8 @@ class Week(unittest.TestCase):
                     elif action == "toggle":
                         on = not on
                         if on:
-                            run.session.line = line.reopen(run.session.line, run.now)
+                            # 暫停後只有對方傳訊息才會恢復。
+                            await run.session.handle(f"訊息{len(trace)}")
                     before = run.now
                     was_on = on
                     await advance(rng.choice((1, 30, 200, 900, 5000, 30000)))

@@ -150,7 +150,6 @@ class Session:
         self.cue = "", "", None
         self.taken = None
         self.planning = False
-        self.tried = None
         self.note = ""
         self.muted = ""
         if restored is not None:
@@ -263,7 +262,6 @@ class Session:
         self.writable = True
         self.dirty_history = False
         self.turn = 0
-        self.tried = None
         self.note = ""
         self.events.clear()
         self.decisions.clear()
@@ -494,7 +492,6 @@ class Session:
     async def plan(self):
         """送達後立刻編排，或在一段情境線用完後續編。結果核對後才採用。"""
         self.planning = True
-        self.tried = self.turn
         ask = Ask(
             self.clock(),
             list(self.hook.pending),

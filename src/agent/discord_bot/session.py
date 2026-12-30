@@ -3,7 +3,6 @@ import asyncio
 import time
 from dataclasses import replace
 
-from agent.events import line
 from agent.graph import build_graph
 from agent.runtime.loop import Session
 
@@ -18,15 +17,14 @@ def elapsed(start):
 class BotSession(Session):
     def __init__(self, config, restored, db, sender, audit, *, appraiser=None, provider=None,
                  warm=True, **options):
-        state, rhythm, tracks, consent, seen, outcome = restored
+        state, rhythm, tracks, seen, outcome = restored
         self.db, self.sender, self.audit = db, sender, audit
-        self.consent, self.seen, self.outcome = consent, seen, outcome
+        self.seen, self.outcome = seen, outcome
         self.warm = warm
         self.online = False
         self.paused = db.paused
         self.fatal = False
         self.cancel = asyncio.Event()
-        self.revoked = False
         self.settlement = {}
         self.clear_pending = False
         super().__init__(config, state, None, None, None, restored=(rhythm, tracks, db.line),
@@ -39,11 +37,11 @@ class BotSession(Session):
         self.audit("decision", reason=reason)
 
     def allowed(self):
-        return (self.online and self.dialogue.connected and self.consent == "on"
-                and not self.revoked and not self.paused and not self.cancel.is_set())
+        return (self.online and self.dialogue.connected
+                and not self.paused and not self.cancel.is_set())
 
     def delay(self):
-        if not self.dialogue.connected or self.consent == "off":
+        if not self.dialogue.connected:
             self.explain(self.clock())
             return None
         return super().delay()
@@ -55,28 +53,15 @@ class BotSession(Session):
         return super().upcoming(now) if self.allowed() else None
 
     def planning_at(self):
-        if self.allowed():
-            return super().planning_at()
-        # 停用時不安排開口，只在原話快放不下時整理追蹤，每輪最多一次。
-        crowded = len(self.hook.pending) >= 15 and self.tried != self.turn
-        return self.clock() if crowded else None
+        return super().planning_at() if self.allowed() else None
 
     def idle(self, now):
-        if self.consent == "off":
-            return "尚未同意"
-        if self.revoked or self.consent != "on":
-            return "上次未正常關閉" if self.db.unclean else "主動功能已停用"
         if self.paused:
-            return "送達結果不明"
+            return "上次送件失敗或結果不明"
         if not self.online or not self.dialogue.connected:
             return "離線"
-        # 新訊息或重連正在處理，還不是停用。
+        # 新訊息或重連正在處理，還不是離線。
         return self.muted if self.cancel.is_set() else super().idle(now)
-
-    def reopen(self):
-        """重新啟用後，本段對話還在就立刻重新編排。"""
-        self.db.unclean = False
-        self.line = line.reopen(self.line, self.clock())
 
     async def prepare(self):
         previous, prepared = self.hook.calls, self.ready
@@ -98,7 +83,7 @@ class BotSession(Session):
     async def commit(self, **changes):
         started = time.monotonic()
         expired = await self.db.call(self.db.commit, snapshot(self.state, self.life, self.tracks, self.line),
-                           self.consent, self.clock(), paused=self.paused, organized=self.clear_pending,
+                           self.clock(), paused=self.paused, organized=self.clear_pending,
                            limit=self.config.max_history_turns, **changes)
         self.clear_pending = False
         for message in expired:
@@ -153,13 +138,11 @@ class BotSession(Session):
         return text, self.settlement["delivery"]
 
     def check_error(self, reason):
-        if reason == "unknown":
+        # 暫停主動開口，對方下次傳訊息就恢復。
+        if reason in ("unknown", "forbidden", "unauthorized"):
             self.paused = True
-        if reason in ("forbidden", "unauthorized"):
-            self.revoked = True
-            if self.consent == "on":
-                self.consent = "quiet"
-            self.fatal = reason == "unauthorized"
+        if reason == "unauthorized":
+            self.fatal = True
         if reason != "ok":
             self.audit("transport", reason=reason)
 
@@ -217,7 +200,7 @@ class BotSession(Session):
             receipt, reason = await self.sender.send(page, nonce(), lambda: self.online, asyncio.Event())
             if not receipt:
                 self.check_error(reason)
-                if self.revoked or self.paused:
+                if self.paused:
                     await self.commit()
                 return False
         return True

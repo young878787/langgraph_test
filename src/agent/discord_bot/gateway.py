@@ -17,7 +17,7 @@ from agent.llm.providers import validate_backend
 from agent.perception.rushia_appraisal import Appraiser
 
 from .audit import Audit
-from .database import Database, erase
+from .database import Database
 from .inbox import Inbox
 from .sender import Sender
 from .session import BotSession
@@ -115,8 +115,6 @@ async def supervise(client, inbox):
 
 async def serve(token, owner, config, audit):
     db, appraiser = Database(DATA), Appraiser()
-    clean = False
-    inbox = None
     try:
         async with Gateway() as client, aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=15)
@@ -128,16 +126,10 @@ async def serve(token, owner, config, audit):
             audit("warmup", degraded=not warm)
             session = BotSession(config, restored, db, sender, audit, appraiser=appraiser, warm=warm)
             inbox = Inbox(session, binding, (token, os.getenv("AI_API_KEY"), os.getenv("GOOGLE_API_KEY")))
-            try:
-                await supervise(client, inbox)
-            except asyncio.CancelledError:
-                clean = True
-                raise
-            clean = True
+            await supervise(client, inbox)
     finally:
         appraiser.close()
-        await db.close(clean)
-    return inbox.erase
+        await db.close()
 
 
 def run():
@@ -150,15 +142,13 @@ def run():
             audit = Audit(LOG)
             sink = logger.error_sink.set(lambda kind: audit("error", error=kind))
             try:
-                purge = asyncio.run(serve(token, owner, config, audit))
+                asyncio.run(serve(token, owner, config, audit))
             except Exception as exc:
                 audit("fatal", error=type(exc).__name__)
                 raise
             finally:
                 logger.error_sink.reset(sink)
                 audit.close()
-            if purge:
-                erase(DATA, LOG)
     except KeyboardInterrupt:
         return
     except Exception as exc:

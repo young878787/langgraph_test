@@ -14,6 +14,7 @@ from agent.graph import new_state
 from agent.nodes.writeback import partial_ratio
 from agent.runtime.store import parse_life, parse_line, parse_tracks
 
+# profile 的 revoked、clean、consent 已停用，保留欄位以沿用既有資料庫。
 SCHEMA = """
 CREATE TABLE profile (
     id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, revoked TEXT NOT NULL, binding TEXT NOT NULL, clean INTEGER NOT NULL,
@@ -73,21 +74,16 @@ class Database:
             self.worker, partial(fn, *args, **kwargs)
         )
 
-    async def close(self, clean=False):
+    async def close(self):
         try:
-            await self.call(self._close, clean)
+            await self.call(self._close)
         finally:
             await asyncio.to_thread(self.worker.shutdown)
 
-    def _close(self, clean):
+    def _close(self):
         if self.db is not None:
-            try:
-                if clean:
-                    with self.db:
-                        self.db.execute("UPDATE profile SET clean=1")
-            finally:
-                self.db.close()
-                self.db = None
+            self.db.close()
+            self.db = None
 
     def open(self, binding, config, now):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +99,7 @@ class Database:
         with db:
             if fresh:
                 db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
-                db.execute("INSERT INTO profile VALUES(1,0,'0',?,1,'off',?)",
+                db.execute("INSERT INTO profile VALUES(1,0,'0',?,1,'on',?)",
                            (key, snapshot(state, life.Life(), [])))
             else:
                 db.execute("BEGIN IMMEDIATE")
@@ -117,22 +113,16 @@ class Database:
             rhythm, tracks = parse_life(data["life"]), parse_tracks(data)
             # 舊快照沒有情境線，當成還沒開始。
             self.line = parse_line(data["line"]) if "line" in data else line.Line()
-            consent = row["consent"]
             self.paused = bool(row["paused"])
-            self.revocation = int(row["revoked"])
-            self.unclean = not row["clean"] and consent == "on"
-            if self.unclean:
-                consent = "quiet"
             for unfinished in db.execute("SELECT * FROM turns WHERE outcome IS NULL").fetchall():
                 rhythm = self._recover(unfinished, state, rhythm, config)
             self._trim(config.max_history_turns)
             state["conversation_history"] = self._history()
-            db.execute("UPDATE profile SET clean=0, consent=?, snapshot=?",
-                       (consent, snapshot(state, rhythm, tracks, self.line)))
+            db.execute("UPDATE profile SET snapshot=?", (snapshot(state, rhythm, tracks, self.line),))
             self._expire(now)
             seen = dict(db.execute("SELECT message,at FROM seen"))
             last = db.execute("SELECT outcome FROM turns ORDER BY id DESC LIMIT 1").fetchone()
-        return state, rhythm, tracks, consent, seen, last[0] if last else "none"
+        return state, rhythm, tracks, seen, last[0] if last else "none"
 
     def _recover(self, row, state, rhythm, config):
         # 最後一次成功回執和整輪必定一起提交，未結輪只能有前綴。
@@ -219,13 +209,11 @@ class Database:
             (cutoff,))
         return [row[0] for row in expired]
 
-    def commit(self, saved, consent, now, *, command=None, reset=False, organized=False, paused=False, revoked=None,
+    def commit(self, saved, now, *, command=None, reset=False, organized=False, paused=False,
                turn=None, last=None, generation=None, delivery=None, outcome=None, limit=20):
         with self.db as db:
             if command:
                 db.execute("INSERT INTO seen VALUES(?,?)", command)
-            if revoked is not None:
-                db.execute("UPDATE profile SET revoked=?", (str(revoked),))
             if reset:
                 db.execute("UPDATE turns SET visible=0,pending=0 WHERE visible")
             if organized:
@@ -240,15 +228,5 @@ class Database:
                 if changed.rowcount != 1:
                     raise ValueError("duplicate settlement")
                 self._trim(limit)
-            db.execute("UPDATE profile SET snapshot=?,consent=?,paused=?", (saved, consent, paused))
+            db.execute("UPDATE profile SET snapshot=?,paused=?", (saved, paused))
             return self._expire(now)
-
-
-def erase(path, log):
-    """寫入者、日誌都已關閉。僅刪除此服務管理的固定檔案。"""
-    for suffix in ("-journal", "-wal", "-shm", ""):
-        path.with_name(path.name + suffix).unlink(missing_ok=True)
-    log.unlink(missing_ok=True)
-    for file in log.parent.glob(log.name + ".[0-9]*"):
-        if file.name.removeprefix(log.name + ".").isdigit():
-            file.unlink(missing_ok=True)

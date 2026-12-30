@@ -2,7 +2,7 @@
 
 事件依觸發來源分類。共用 id、name、at（UTC 秒）、turn_id、cause_id、data。對話優先，追蹤事項本身不是事件。增刪改名須同步本表、程式與測試，已刪名稱不得重用。語音列為 P6 契約，目前只測狀態，不含播放。
 
-Discord 沿用下表。Gateway 首次就緒及重連完成才發 user_returned，斷線發 user_left。本人新文字、撤回及斷線先讓未送主動工作失效。到期事件與網路重試分開，429 不重發到期事件。一般回覆用最後回執時間計短沉默，部分送達或不明只發一次 reply_failed。主動回執才計次。指令和提示不進角色歷史。驗證見 [test_bot.py](../../scripts/discord/test_bot.py) 及 [test_delivery.py](../../scripts/discord/test_delivery.py)。
+Discord 沿用下表。Gateway 首次就緒及重連完成才發 user_returned，斷線發 user_left。本人新文字、`!reset` 及斷線先讓未送主動工作失效。到期事件與網路重試分開，429 不重發到期事件。一般回覆用最後回執時間計短沉默，部分送達或不明只發一次 reply_failed。主動回執才計次。指令和提示不進角色歷史。驗證見 [test_bot.py](../../scripts/discord/test_bot.py) 及 [test_delivery.py](../../scripts/discord/test_delivery.py)。
 
 到期前 10 秒先備好主動台詞，備台詞本身不是事件。`life.silence_due`、`life.promise_due`、`life.contact_due`、`life.track_due` 都在到期確認時才發生；被使用者作廢的台詞不產生事件，只留決策紀錄。
 
@@ -10,7 +10,7 @@ Discord 沿用下表。Gateway 首次就緒及重連完成才發 user_returned�
 |---|---|---|---|---|---|
 | dialogue.user_started | 語音 speaking | 暫停、作廢未送出發話 | 由文字產生 | 無 | test_events.py |
 | dialogue.user_paused | 語音 waiting | 繼續等 | 當作講完 | 無 | test_events.py |
-| dialogue.user_said | 鍵盤、已授權 DM 或語音 final | 作廢未送出發話、回覆、重算沉默 | 打斷文字 | text | test_loop.py |
+| dialogue.user_said | 鍵盤、本人 DM 或語音 final | 作廢未送出發話、回覆、重算沉默 | 打斷文字 | text | test_loop.py |
 | dialogue.reply_delivered | 回覆 ok | 寫歷史，回應使用者時立刻在背景編排 | 主動發話重設沉默 | text, proactive | test_silence.py |
 | dialogue.reply_interrupted | 語音確認打斷 | 只留已播部分 | 重講 | text | test_events.py |
 | dialogue.reply_failed | 回覆 partial 或 failed | 只留已送部分 | 寫入錯誤 | text, proactive | test_loop.py |
