@@ -18,13 +18,10 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
     async def test_once(self):
         fn = Mock(side_effect=ValueError)
         hook = AfterReply(fn)
-        await hook.run(1, [])
-        fn.assert_not_called()
         hook.register(1, "明天面試")
         with self.assertLogs():
-            self.assertIsNone(await hook.run(1, []))
-        self.assertIsNone(await hook.run(1, []))
-        self.assertEqual(fn.call_count, 1)
+            self.assertIsNone(await hook.run("ask"))
+        fn.assert_called_once_with("ask")
         self.assertTrue(hook.pending)
         started = asyncio.Event()
 
@@ -33,16 +30,16 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         with patch("asyncio.to_thread", wait):
-            task = asyncio.create_task(hook.run(2, []))
+            task = asyncio.create_task(hook.run("ask"))
             await started.wait()
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
-        self.assertIsNone(await hook.run(2, []))
-        self.assertEqual(hook.calls, 2)
+        self.assertTrue(hook.pending)
         fn.side_effect = None
-        fn.return_value = (True, [])
-        self.assertEqual(await hook.run(3, []), (True, []))
+        fn.return_value = ({}, [])
+        self.assertEqual(await hook.run("ask"), ({}, []))
+        self.assertEqual(hook.calls, 3)
         self.assertFalse(hook.pending)
 
     async def test_restart_and_forget(self):
@@ -72,16 +69,16 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
                 hook, first = run.session.hook, CASES["L1"][0]
                 await run.session.handle(first)
                 if broken == "cancelled":
-                    await interrupt(run, "organizing", "今天好忙", 200)
+                    await interrupt(run, "organizing", "今天好忙", 40)
                 else:
                     organize = hook.organize
                     hook.organize = Mock(side_effect=ValueError)
                     with self.assertLogs():
-                        await run.until(START + 40)
+                        await run.until(START + 20)
                     self.assertEqual(hook.pending, [(START, first)])
                     hook.organize = organize
                     await run.session.handle("今天好忙")
-                    await run.until(run.now + 100)
+                    await run.until(run.now + 40)
                 self.assertEqual(hook.calls, 2)
                 self.assertFalse(hook.pending)
                 self.assertEqual([t["quote"] for t in run.session.tracks], [first])

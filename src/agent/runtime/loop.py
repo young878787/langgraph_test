@@ -11,12 +11,12 @@ from agent import affect_store, history_store
 from agent.affect.cards import TURN_RULE_RETURN
 from agent.affect.engine import advance
 from agent.affect.expression import express
-from agent.events import dialogue, life
+from agent.events import dialogue, life, line
 from agent.events.base import Event
 from agent.graph import new_state
 from agent.llm.transport import run_background
 from agent.nodes.response import generate_response
-from agent.tracking.organize import organize
+from agent.tracking.organize import Ask, organize
 from agent.tracking.tracks import due, memory, select
 
 from . import store
@@ -25,6 +25,8 @@ from .hooks import AfterReply
 log = logging.getLogger(__name__)
 
 READ_ONLY = ("hist", "tracks")
+# 主動台詞共用：她看不到對方，也只能說眼前的事。
+PRESENT = "只說現在或剛剛的事，不編以前的經歷，不約新的時間。"
 
 
 def dispatch(state, event, *settings):
@@ -86,7 +88,7 @@ class Loop:
                         continue
                     except Exception:
                         log.exception("生命事件失敗")
-                        self.session.discard("生命事件失敗")
+                        self.session.abort()
                         continue
                     finally:
                         self.background = None
@@ -137,27 +139,31 @@ class Session:
                 self.hook.register(entry["pending_at"], entry["content"])
         self.hours = (config.sleep_hour, config.wake_hour)
         self.turn = 0
-        self.topic_turns = 0
-        self.last_line = ""
         self.dialogue = dialogue.Dialogue()
         self.events = deque(maxlen=128)
         self.decisions = deque(maxlen=128)
         self.dirty_history = False
         self.writable = True
-        self.target = None
         self.send_line = send_line
-        self.discard()
+        # target 是這次要說的事件與到期時刻，ready 是備好的台詞，cue 是方向、旁白與旁白的起算時刻。
+        self.target = self.ready = None
+        self.cue = "", "", None
+        self.taken = None
+        self.planning = False
+        self.tried = None
+        self.note = ""
+        self.muted = ""
         if restored is not None:
-            self.life, self.tracks = restored
+            self.life, self.tracks, self.line = restored
             return
-        self.life = life.Life()
-        self.tracks = []
-        for loader in (store.load_life, store.load_tracks):
+        self.life, self.tracks, self.line = life.Life(), [], line.Line()
+        for name, loader in (
+            ("life", store.load_life),
+            ("tracks", store.load_tracks),
+            ("line", store.load_line),
+        ):
             try:
-                if loader is store.load_life:
-                    self.life = loader()
-                else:
-                    self.tracks = loader()
+                setattr(self, name, loader())
             except (ValueError, OSError) as exc:
                 self.output(f"存檔讀取失敗：{exc}")
                 if isinstance(exc, OSError):
@@ -174,20 +180,25 @@ class Session:
         else:
             self.life = dispatch(self.life, event, *self.hours, self.rng)
 
-    def discard(self, reason=""):
-        """放棄這段沉默，連同準備中或已備好的台詞。被放棄的聯絡另選時間，不會立刻重新生成。"""
-        if self.target:
+    def drop(self, reason=""):
+        """放棄準備中或已備好的台詞，安排照舊。被放棄的聯絡另選時間，不會立刻重新生成。"""
+        if self.target or self.planning:
             self.record(reason)
-            if self.target[0] == "life.contact_due":
-                self.life = life.schedule(
-                    self.life, self.clock(), *self.hours, self.rng
-                )
-        self.target = None
-        self.ready = None
-        self.step = 3
-        self.quiet = False
-        self.organized = False
-        self.batch = False
+        if self.target and self.target[0] == "life.contact_due":
+            self.life = life.schedule(self.life, self.clock(), *self.hours, self.rng)
+        self.target = self.ready = None
+        self.planning = False
+
+    def discard(self, reason=""):
+        """連同還沒說的拍一起作廢；她答應過的時間留著。"""
+        self.drop(reason)
+        self.line = line.heard(self.line, self.clock())
+
+    def abort(self):
+        """準備時出錯：這次開口作廢，避免同一筆一直重試。"""
+        if self.target:
+            self.line = line.take(self.line, self.target[0], self.clock())
+        self.discard("生命事件失敗")
 
     def leave(self):
         self.event("dialogue.user_left")
@@ -199,13 +210,29 @@ class Session:
             self.event("life.sleep_started" if asleep else "life.woke_up")
         if not asleep and (not self.life.scenes or self.life.change <= now):
             self.event("life.scene_changed")
+        if self.target is None:
+            self.line, reasons = line.tidy(
+                self.line, now, self.hours, skip=self.speakable()
+            )
+            for reason in reasons:
+                self.record(reason)
+
+    def speakable(self):
+        return True
+
+    def activity(self):
+        return self.life.scenes[-1] if self.life.scenes else "發呆"
 
     def scene(self):
         if not self.life.asleep and not self.life.scenes:
             return ""
         if self.life.asleep:
             return "露西亞剛被吵醒，還有點迷糊。"
-        return f"背景（對方問起才提）：露西亞自己正在{self.life.scenes[-1]}。別主動提背景，別把對方的假設當作曾經說過的事。"
+        now = f"露西亞自己正在{self.activity()}"
+        if self.line.thread or self.line.doing:
+            doing = f"露西亞剛才：{self.line.doing}" if self.line.doing else ""
+            now = "；".join(filter(None, (self.line.thread, doing)))[:80]
+        return f"背景（對方問起才提）：{now}。別主動提背景，別把對方的假設當作曾經說過的事。"
 
     def persist(self):
         if not self.writable:
@@ -213,6 +240,7 @@ class Session:
         for fn, value in (
             (store.save_life, self.life),
             (store.save_tracks, self.tracks),
+            (store.save_line, self.line),
         ):
             try:
                 fn(value)
@@ -230,12 +258,13 @@ class Session:
         self.state = new_state(self.config, self.clock())
         self.life = life.Life()
         self.tracks = []
+        self.line = line.Line()
         self.hook = AfterReply(self.hook.organize)
         self.writable = True
         self.dirty_history = False
         self.turn = 0
-        self.topic_turns = 0
-        self.last_line = ""
+        self.tried = None
+        self.note = ""
         self.events.clear()
         self.decisions.clear()
         if self.send_line is None:
@@ -261,6 +290,7 @@ class Session:
             return
         if cmd.split()[0] == "forget":
             self.discard("追蹤事項異動")
+            self.line = line.forget(self.line)
             value = cmd.partition(" ")[2].strip()
             if value.isdecimal() and 1 <= int(value) <= len(self.tracks):
                 self.tracks.pop(int(value) - 1)
@@ -290,7 +320,8 @@ class Session:
         previous = self.life.last_interaction
         returning = previous is not None and at - previous >= 3 * 3600
         if returning:
-            self.topic_turns = 0
+            self.line = line.forget(self.line)
+            context = self.scene()
         restriction = ""
         if items and due(items[0], at):
             self.event("life.track_due")
@@ -321,6 +352,7 @@ class Session:
                 self.life, at, *self.hours, self.rng, interaction=True
             )
             self.output("沒有取得回覆，這一輪不記入歷史。")
+            self.record("回覆失敗")
             raise
         ok = self.state["response_outcome"] == "ok"
         self.event(
@@ -334,14 +366,15 @@ class Session:
             self.life, now, *self.hours, self.rng, interaction=True
         )
         if ok:
-            self.topic_turns += 1
-            self.last_line = self.state["response"]
+            self.line = line.replied(
+                self.line, self.dialogue.answered, self.state["response"]
+            )
             self.mark(items, now, self.state["response"])
             at = at if received is None else received
             self.state["conversation_history"][-2]["pending_at"] = at
             self.hook.register(at, text)
-            self.batch = len(self.hook.pending) >= 15
-            self.step = 0
+        else:
+            self.record("回覆失敗")
         await self.save_turn()
 
     def receipt_time(self):
@@ -358,31 +391,56 @@ class Session:
 
     def delay(self):
         now = self.clock()
-        if self.batch:
-            return 0
+        self.explain(now)
         deadlines = [life.next_hour(now, self.hours[1 if self.life.asleep else 0])]
         if not self.life.asleep:
             deadlines.append(self.life.change)
         if self.ready:
             deadlines.append(self.target[1])
-        elif upcoming := self.upcoming(now):
-            deadlines.append(upcoming[1] - life.LEAD)
+        else:
+            planning = self.planning_at()
+            if planning is not None:
+                deadlines.append(planning)
+            if upcoming := self.upcoming(now):
+                deadlines.append(upcoming[1] - life.LEAD)
         return max(0, min(deadlines) - now)
+
+    def planning_at(self):
+        """下一次編排的時刻；沒有要編排是 None。"""
+        return line.pending(self.line)
 
     def upcoming(self, now):
         """下一次主動發話的事件名稱與到期時刻。睡醒後才到期的，醒來再準備。"""
-        asleep, contact = self.life.asleep, self.life.contact
-        if self.step < 3:
-            at = self.dialogue.answered + life.delays(self.dialogue.question)[self.step]
-            if not asleep or life.sleeping(at, *self.hours):
-                return "life.silence_due", at
-        elif (
-            contact is not None
-            and not asleep
+        if self.life.asleep:
+            return None
+        if due := line.upcoming(self.line):
+            return due
+        contact = self.life.contact
+        if (
+            self.line.since is None
+            and contact is not None
             and (contact <= now or not life.sleeping(contact, *self.hours))
         ):
             return "life.contact_due", contact
         return None
+
+    def idle(self, now):
+        """完全沒有下一次開口的原因；空字串表示還會開口。"""
+        if self.life.asleep:
+            return "睡眠"
+        if self.ready or self.planning_at() is not None or self.upcoming(now):
+            return ""
+        if self.life.last_interaction is None:
+            return "還沒有對話"
+        return "長聯絡次數已滿"
+
+    def explain(self, now):
+        """進入不會開口的狀態時記下原因，狀態沒變不重複記。"""
+        reason = self.idle(now)
+        if reason != self.muted:
+            self.muted = reason
+            if reason:
+                self.record("不會主動開口：" + reason)
 
     def record(self, reason):
         self.decisions.append((self.clock(), reason))
@@ -390,17 +448,20 @@ class Session:
 
     def topic_history(self):
         # 主動發話只用本段對話。使用者主動接話仍有完整的 20 輪原文。
-        if not self.topic_turns:
+        if not self.line.turns:
             return []
         return history_store.recent(
-            self.state["conversation_history"], self.topic_turns
+            self.state["conversation_history"], self.line.turns
         )
 
-    def material(self, contact, items):
-        if not self.life.scenes:
-            return ""
-        activity = f"露西亞自己正在{self.life.scenes[-1]}，只延伸她自己的情境，不得說成一起做過。"
-        if contact:
+    def material(self, name, items):
+        """這次要說的方向，同時記下旁白要用的內容。"""
+        do, note, base = "", "", self.line.shown or self.life.last_interaction
+        guess = "看不到對方，不要猜對方現在怎樣（睡著了、做完了）。"
+        if name == "life.contact_due":
+            self.cue = do, note, base
+            if not self.life.scenes or self.life.unanswered >= 3:
+                return ""
             moods = (
                 "分享自己的小發現，不要求回覆",
                 "坦率說有點想念",
@@ -409,80 +470,88 @@ class Session:
             return (
                 moods[self.life.unanswered]
                 + "，尊重對方的時間，別提對方沉默，別責備、貶低、威脅或催促。"
-                + activity
+                + f"露西亞自己正在{self.activity()}，只延伸她自己的情境，不得說成一起做過。"
+                + PRESENT
             )
-        if self.step == 2:
-            return (
-                "只自言自語，加一個新細節，不談對方，不問問題，不期待回應。"
-                + activity
-                + (
-                    f"剛才說過：「{self.last_line}」，不要重複。"
-                    if self.last_line
-                    else ""
-                )
-            )
-        if self.step == 1 and items:
+        if name == "life.promise_due":
+            promise = self.line.promises[0]
+            self.cue = promise.what, promise.note, promise.said_at
+            return f"露西亞說好的時間到了，現在回來做：{promise.what}。{guess}{PRESENT}"
+        if items:
+            self.cue = do, note, base
             return "換話題，問記憶裡到期的事。"
-        if not self.topic_turns:
-            return "" if self.step == 0 else "換話題，聊自己的興趣，不重提之前的事。"
-        if self.step == 0:
-            if self.dialogue.question:
-                return "對方還沒回答露西亞剛才的問題。先說一點自己的看法，再換個好回答的問法，不要重複原句。"
-            return "從最後一輪對話挑一個還沒聊到的細節，接著說。"
-        if self.topic_turns >= 3:
-            return "從前面的對話挑一件和剛才不同、還沒聊完的事接回去。對方說過不想聊的不要提。"
-        return "換話題，聊自己的活動。" + activity
+        beat = self.line.beats[0]
+        self.cue = beat.do, beat.note, base
+        ask = "只說自己的事，不問對方問題。" if self.line.asked else ""
+        return f"接下來要說的：{beat.do}。{guess}{ask}{PRESENT}"
+
+    async def plan(self):
+        """送達後立刻編排，或在一段情境線用完後續編。結果核對後才採用。"""
+        self.planning = True
+        self.tried = self.turn
+        result = await self.hook.run(
+            Ask(
+                self.clock(),
+                list(self.hook.pending),
+                list(self.tracks),
+                self.line,
+                self.activity(),
+            )
+        )
+        self.planning = False
+        now = self.clock()
+        if result is None:
+            self.line, stopped = line.fail(self.line, self.activity())
+            self.record("編排連續失敗，情境線結束" if stopped else "編排失敗")
+            if stopped and self.life.contact is not None and self.life.contact <= now:
+                self.life = life.schedule(self.life, now, *self.hours, self.rng)
+            return
+        plan, tracks = result
+        if any(
+            t["status"] in ("blocked", "closed") and t not in self.tracks
+            for t in tracks
+        ):
+            self.line = line.forget(self.line)
+        self.tracks = tracks
+        self.line, reasons = line.adopt(self.line, plan, now, self.hours)
+        for reason in reasons:
+            self.record(reason)
+        log.info("編排完成 turn=%s", self.turn)
+        for message in self.state["conversation_history"]:
+            if message.pop("pending_at", None) is not None:
+                self.dirty_history = True
 
     async def prepare(self):
-        """到期前先整理、挑素材並生成，結果只放在記憶體。已備好時只更新作息。"""
+        """編排，或在到期前備好台詞，一次只做一件。已備好時只更新作息。"""
         self.refresh()
         if self.ready:
             return
         now = self.clock()
-        upcoming = self.upcoming(now)
-        if upcoming and now >= upcoming[1] - life.LEAD:
-            self.target = upcoming
-        contact = self.target is not None and self.target[0] == "life.contact_due"
-        if self.batch or (
-            self.target and not contact and self.step == 0 and not self.organized
-        ):
-            self.batch = False
-            result = await self.hook.run(self.turn, self.tracks)
-            if result is None:
-                self.settle("整理失敗")
-                return
-            if any(
-                t["status"] in ("blocked", "closed") and t not in self.tracks
-                for t in result[1]
-            ):
-                self.topic_turns = 0
-                self.last_line = ""
-            self.quiet, self.tracks = result
-            log.info("after_reply turn=%s calls=1", self.turn)
-            self.organized = True
-            for message in self.state["conversation_history"]:
-                message.pop("pending_at", None)
-            self.dirty_history = True
-            if self.quiet:
-                self.settle("要求安靜")
-                return
-        if not self.target:
+        planning = self.planning_at()
+        if planning is not None and now >= planning:
+            await self.plan()
             return
+        upcoming = self.upcoming(now)
+        if not upcoming or now < upcoming[1] - life.LEAD:
+            return
+        self.target = upcoming
+        name = upcoming[0]
+        contact = name == "life.contact_due"
         # 以說出口的時刻判斷作息、追蹤與情緒，不用生成當下的時刻。
-        at = max(self.clock(), self.target[1])
+        at = max(now, upcoming[1])
+        # 問到期事項也算問對方一次，所以已經問過就不再插入。
+        asking = name == "life.silence_due" and self.line.step and not self.line.asked
         items = (
             [t for t in select(self.tracks, at) if due(t, at)][:1]
-            if contact or self.step == 1
+            if contact or asking
             else []
         )
-        material = self.material(contact, items)
+        material = self.material(name, items)
         reason = life.silence_reason(
             asleep=life.sleeping(at, *self.hours),
             busy=self.dialogue.busy or not self.dialogue.connected,
-            quiet=self.quiet and not contact,
-            step=self.life.unanswered if contact else self.step,
+            unanswered=self.life.unanswered if contact else 0,
             material=material,
-            organized=contact or self.organized,
         )
         if reason:
             self.ready = reason, None, []
@@ -490,18 +559,22 @@ class Session:
         expression = express(
             advance(self.state["affect"], at), self.state["affect_levels"]
         )
+        thread = "" if contact or items else self.line.thread
         request = {
             **self.state,
             "expression": expression,
             "user_input": "（主動開口，對方沒有新發言）" + material,
-            "scene": "沒有新訊息，接續已說過的細節。只說一句新的話，不重複前文、不解釋規則。",
+            "scene": (
+                f"目前情境：{thread}。沒有新訊息，沿著這個情境說。"
+                if thread
+                else "沒有新訊息，接續已說過的細節。"
+            )
+            + "只說一句新的話，不重複前文、不解釋規則。",
             "proactive": True,
             "memory": memory(items, at),
         }
-        # 長間隔只提供已到期事項，避免模型從過去對話自行提前問結果。自言自語不接對話，也不帶。
-        request["conversation_history"] = (
-            [] if contact or self.step == 2 else self.topic_history()
-        )
+        # 長間隔只提供已到期事項，避免模型從過去對話自行提前問結果。
+        request["conversation_history"] = [] if contact else self.topic_history()
         request["restriction"] = ""
         try:
             async with asyncio.timeout(self.config.turn_timeout_seconds):
@@ -511,42 +584,53 @@ class Session:
             result = {"response_outcome": "failed", "response": ""}
         self.ready = "", result, items
 
-    def settle(self, reason):
-        """整理後決定這段沉默不開口。"""
-        self.record(reason)
-        self.target = None
-        self.step = 3
-
-    def objection(self, contact, result, items, now):
+    def objection(self, name, result, items, now):
         """到期當下重新確認，回傳不能說的原因；空字串表示可以說。"""
         if life.sleeping(now, *self.hours):
             return "睡眠"
-        if self.quiet and not contact:
-            return "要求安靜"
         if result["response_outcome"] != "ok":
             return "生成失敗"
         if any(t not in self.tracks or not due(t, now) for t in items):
             return "追蹤事項已不能問"
+        text = result["response"]
         said = [
             m["content"]
             for m in self.state["conversation_history"]
             if m["role"] == "assistant"
         ]
-        return life.line_reason(
-            result["response"], said, solo=not contact and self.step == 2
-        )
+        if reason := life.line_reason(text, said):
+            return reason
+        # 說好的時間一定要回來，只檢查上面幾項。
+        if name == "life.promise_due":
+            return ""
+        if line.makes_appointment(text):
+            return "台詞約定新的時間"
+        if name == "life.silence_due" and self.line.asked and line.asks(text):
+            return "已經問過對方"
+        return ""
 
     def check_line(self):
-        """只發一次到期事件。等待送件時仍須重查 objection。"""
+        """只發一次到期事件，並先記下這次開口。等待送件時仍須重查 objection。"""
         name = self.target[0]
         reason, result, items = self.ready
         self.target = self.ready = None
-        contact = name == "life.contact_due"
-        self.event(name, **({} if contact else {"step": self.step + 1}))
+        now = self.clock()
+        step = {"step": self.line.step + 1} if name == "life.silence_due" else {}
+        self.event(name, **step)
         if items:
             self.event("life.track_due")
-        reason = reason or self.objection(contact, result, items, self.clock())
+        reason = reason or self.objection(name, result, items, now)
+        self.taken = self.line
+        self.line = line.take(self.line, name, now)
         return name, result, items, reason
+
+    def narration(self):
+        """台詞上方的旁白與是否用了預設。只顯示，不進歷史、提示詞或日誌。"""
+        _, note, base = self.cue
+        plain = bool(line.note_reason(note, self.note))
+        self.note = f"露西亞正在{self.activity()}" if plain else note
+        passed = line.elapsed(self.clock() - base if base else 0)
+        return f"{passed} · {self.note}", plain
 
     def finish_line(self, name, result, items, reason, text):
         now = self.clock()
@@ -554,16 +638,17 @@ class Session:
             self.life = life.schedule(
                 self.life, now, *self.hours, self.rng, sent=bool(text)
             )
-        else:
-            self.step += 1
         if not text:
+            if reason == "cancelled":
+                # 確定沒有送出，安排留著；新訊息或重連時再判斷。
+                self.line = self.taken
             if result:
                 self.event("dialogue.reply_failed", text="", proactive=True)
             self.record(reason)
             return None
         self.event("dialogue.reply_delivered", text=text, proactive=True)
         self.mark(items, now, text)
-        self.last_line = text
+        self.line = line.spoke(self.line, now, text, self.cue[0])
         self.state["conversation_history"].append(
             dict(role="assistant", content=text, event=name, at=now)
         )
@@ -576,7 +661,9 @@ class Session:
         name, result, items, reason = self.check_line()
         text = "" if reason else result["response"]
         if text:
-            self.output(f"\n💬 露西亞: {text}")
+            # 先存檔再顯示，中途關閉也不會重說。
+            self.persist()
+            self.output(f"\n{self.narration()[0]}\n💬 露西亞: {text}")
         return self.finish_line(name, result, items, reason, text)
 
     async def deliver(self):
@@ -588,7 +675,10 @@ class Session:
                 name, result, items, reason = self.check_line()
                 text = ""
                 if not reason:
-                    text, reason = await self.send_line(name, result, items)
+                    note, plain = self.narration()
+                    text, reason = await self.send_line(
+                        name, result, items, note, plain
+                    )
                 sent = self.finish_line(name, result, items, reason, text)
         await self.flush()
         return sent

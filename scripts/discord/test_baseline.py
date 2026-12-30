@@ -8,7 +8,7 @@ from agent.perception import rushia_appraisal
 
 class Baseline(unittest.IsolatedAsyncioTestCase):
     async def test_cli_output_and_state(self):
-        """29bd4a3 的固定時鐘、Random(20) 與 S5 假模型。"""
+        """29bd4a3 的固定時鐘、Random(20) 與 S5 假模型；主動台詞上方多一行旁白。"""
         with patch.object(rushia_appraisal, "shared_appraiser", appraiser), scenario() as run:
             start = run.now
             await run.session.handle("嗨")
@@ -16,7 +16,7 @@ class Baseline(unittest.IsolatedAsyncioTestCase):
             first = "第1句我有仔細聽到啦。你說的細節還真有意思。"
             second = "第2句我有仔細聽到啦。你說的細節還真有意思。"
             self.assertEqual(run.printed, [
-                f"Wed 21:00:00 你：嗨\n露西亞：{first}", f"\n💬 露西亞: {second}",
+                f"Wed 21:00:00 你：嗨\n露西亞：{first}", f"\n過了一會兒 · 露西亞正在看窗外下雨\n💬 露西亞: {second}",
             ])
             state = run.session.state
             self.assertEqual(state["conversation_history"], [

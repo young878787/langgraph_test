@@ -4,6 +4,7 @@ from dataclasses import asdict
 
 from agent import history_store
 from agent.events.life import Life
+from agent.events.line import Beat, Line, Promise, Said
 
 
 def path(name):
@@ -47,6 +48,38 @@ def load_life():
     return read("life_state", Life(), parse_life)
 
 
+def parse_line(data):
+    state = Line(
+        **{
+            **data,
+            "beats": tuple(Beat(**b) for b in data["beats"]),
+            "promises": tuple(Promise(**p) for p in data["promises"]),
+            "said": tuple(Said(**s) for s in data["said"]),
+        }
+    )
+    numbers = [b.after for b in state.beats]
+    numbers += [n for p in state.promises for n in (p.said_at, p.due)]
+    numbers += [s.at for s in state.said]
+    numbers += [n for n in (state.since, state.shown) if n is not None]
+    texts = [state.thread, state.doing, *(s.text for s in state.said)]
+    texts += [t for b in state.beats for t in (b.do, b.note)]
+    texts += [t for p in state.promises for t in (p.what, p.quote, p.note)]
+    if not (
+        all(number(n) for n in numbers)
+        and all(isinstance(t, str) for t in texts)
+        and all(
+            type(n) is int and n >= 0 for n in (state.step, state.turns, state.failed)
+        )
+        and all(type(b) is bool for b in (state.planned, state.asked))
+    ):
+        raise ValueError
+    return state
+
+
+def load_line():
+    return read("line", Line(), parse_line)
+
+
 def parse_tracks(data):
     rows = data["tracks"]
     if not isinstance(rows, list) or len(rows) > 100:
@@ -75,6 +108,10 @@ def save_tracks(tracks):
     history_store.write_replacing(path("tracks"), {"tracks": tracks})
 
 
+def save_line(state):
+    history_store.write_replacing(path("line"), asdict(state))
+
+
 def clear():
-    for name in ("life_state", "tracks"):
+    for name in ("life_state", "tracks", "line"):
         path(name).unlink(missing_ok=True)

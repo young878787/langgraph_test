@@ -5,16 +5,17 @@ from dataclasses import dataclass
 
 import discord
 
-from agent.events import life
+from agent.events import life, line
 from agent.runtime.loop import Loop
 
 PRIVACY = (
-    "限本人試聊。文字及近期上下文會交給設定的外部模型生成回覆及整理追蹤。"
+    "限本人試聊。文字及近期上下文會交給設定的外部模型生成回覆、整理追蹤及安排主動開口。"
     "六欄只描述露西亞。請勿提供憑證或敏感資訊。額外原文保留 30 天，運行日誌最多 7 天。"
     "最近 20 輪、待整理內容及追蹤按用途保留。用 !hist、!tracks 查閱，!forget 編號 移除追蹤，"
     "!reset 重設後可重新提供正確資料。!erase 可另行確認刪除本機資料，平台與模型業者副本另管。"
-    "傳 !start 同意聊天與主動聯絡。沉默後約 45～330 秒最多三次，長聯絡每隔 3～12 小時，"
-    "睡眠延後，連續三次未回即停。!stop 僅停主動，!start 可恢復。!status 查看狀態。"
+    "傳 !start 同意聊天與主動聯絡。你沒有新訊息時，她會接著說自己在做的事，"
+    "間隔由約 45 秒逐漸拉長到約 30 分鐘，直到你回覆、道別、她睡覺或 !stop。她說好 3 小時內要回來的時間會回來。"
+    "之後的長聯絡每隔 3～12 小時，睡眠延後，連續三次未回即停。!stop 僅停主動，!start 可恢復。!status 查看狀態。"
 )
 READ = {"!hist", "!tracks", "!status", "!privacy"}
 
@@ -26,6 +27,7 @@ class Item:
     command: str
     at: float
     start: float
+    informed: bool
 
 
 def accepted(message, owner, bot, channel):
@@ -45,7 +47,8 @@ class Inbox(Loop):
         self.revocation = session.db.revocation
         self.busy = self.closing = self.erase = self.lost = False
         self.prompt = None
-        self.informed_at = 0 if session.consent != "off" else float("inf")
+        self.warned = False
+        self.informed = session.consent != "off"
         self.invalid = False
 
     def invalidate(self):
@@ -77,7 +80,8 @@ class Inbox(Loop):
             return
         normalized = text.strip().lower()
         command = normalized if normalized.startswith("!") else ""
-        item = Item(key, text, command, message.created_at.timestamp(), time.monotonic())
+        item = Item(key, text, command, message.created_at.timestamp(), time.monotonic(),
+                    self.informed)
         if command == "!stop":
             if message.id <= self.revocation:
                 return
@@ -133,7 +137,7 @@ class Inbox(Loop):
                 s.audit("disconnect")
             self.lost = False
             if self.invalid:
-                s.discard("連線或輸入異動")
+                s.drop("連線或輸入異動")
                 s.cancel = asyncio.Event()
                 self.invalid = False
             if s.online and not s.dialogue.connected:
@@ -141,6 +145,9 @@ class Inbox(Loop):
                 s.audit("ready")
                 if s.consent != "off":
                     s.refresh()
+                if s.db.unclean and not self.warned:
+                    self.warned = True
+                    await s.notice("主動聯絡因上次未正常關閉而暫停，傳 !start 恢復。")
             return True
         if item == "busy":
             await s.notice("佇列已滿，請稍後重送。")
@@ -159,17 +166,19 @@ class Inbox(Loop):
         s, cmd = self.session, item.command
         reset = False
         if cmd == "!stop":
-            s.discard("已撤回")
+            s.drop("已撤回")
             if s.consent == "on":
                 s.consent = "quiet"
+            s.db.unclean = False
             reply = "已停止主動聯絡。"
-        elif cmd == "!privacy" or (s.consent == "off" and item.start < self.informed_at):
+        elif cmd == "!privacy" or (s.consent == "off" and not item.informed):
             reply = PRIVACY
         elif cmd == "!start":
             if int(item.id) <= self.revocation:
                 reply = "已收到較新的停用要求，未啟用主動聯絡。"
             else:
-                s.discard("重新啟用")
+                s.drop("重新啟用")
+                s.reopen()
                 s.refresh()
                 if s.life.last_interaction is not None:
                     s.life = life.schedule(s.life, s.clock(), *s.hours, s.rng)
@@ -209,6 +218,7 @@ class Inbox(Loop):
             value = cmd.partition(" ")[2].strip()
             if value.isdecimal() and 1 <= int(value) <= len(s.tracks):
                 s.discard("追蹤事項異動")
+                s.line = line.forget(s.line)
                 s.tracks.pop(int(value) - 1)
                 reply = "已移除追蹤並停止本段短沉默，原話與日誌保留。"
             else:
@@ -223,6 +233,6 @@ class Inbox(Loop):
             s.revoked = False
         if await s.notice(reply):
             if reply == PRIVACY:
-                self.informed_at = min(self.informed_at, time.monotonic())
+                self.informed = True
             elif cmd in ("!reset", "!erase"):
                 self.prompt = cmd, time.monotonic()

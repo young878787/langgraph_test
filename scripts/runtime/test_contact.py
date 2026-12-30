@@ -79,10 +79,10 @@ class Offline(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(last.endswith(CLOSING))
             self.assertNotIn("想多問一點", run.answers[-1][1]["thought"])
 
-            # 回來後繼續沉默，換話題不能從前一段對話撿回結案原文。
+            # 回來後繼續沉默，情境線不能從前一段對話撿回結案原文。
             requests.clear()
             await run.until(run.now + 600)
-            self.assertEqual(len(requests), 3)
+            self.assertEqual(len(requests), 4)
             self.assertNotIn("拔完了", str(requests))
             self.assertNotIn("牙醫", str(requests))
             run.now += 4 * 3600
@@ -144,7 +144,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
         for start, made, sent in (
             (self.at(23, 22, 59, 20), [], []),
             (self.at(23, 22, 59, 10), [35], [45]),
-            (self.at(24, 6, 59, 20), [40, 110, 290], [45, 120, 300]),
+            (self.at(24, 6, 59, 20), [40, 110, 290, 590], [45, 120, 300, 600]),
             (self.at(24, 3), [], []),
         ):
             with (

@@ -43,6 +43,8 @@ def hashes():
 class FakeSender:
     def __init__(self):
         self.sent = []
+        self.count = 0
+        self.at = START + 2
         self.codes = []
         self.started = asyncio.Event()
         self.release = asyncio.Event()
@@ -52,12 +54,13 @@ class FakeSender:
         if cancel.is_set() or not valid():
             return None, "cancelled"
         self.sent.append(text)
+        self.count += 1
         self.started.set()
         await self.release.wait()
         code = self.codes.pop(0) if self.codes else "ok"
         if code != "ok":
             return None, code
-        return Receipt(str(10000+len(self.sent)), text, START + 2), code
+        return Receipt(str(10000+self.count), text, self.at), code
 
 
 class Service(unittest.IsolatedAsyncioTestCase):
@@ -112,12 +115,14 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.s.allowed())
 
     async def test_no_early_grant_or_queued_replay(self):
-        self.push(1, "private-marker")
-        self.push(2, "!start")
-        self.push(2, "!start")
-        self.assertEqual(self.loop.queue.qsize(), 2)
-        await self.drain()
-        self.assertEqual(self.s.consent, "off")
+        # Windows 的 monotonic 約 15 毫秒才跳一次，同一刻的先後不能靠它判斷。
+        with patch("agent.discord_bot.inbox.time.monotonic", return_value=time.monotonic()):
+            self.push(1, "private-marker")
+            self.push(2, "!start")
+            self.push(2, "!start")
+            self.assertEqual(self.loop.queue.qsize(), 2)
+            await self.drain()
+            self.assertEqual(self.s.consent, "off")
         self.push(3, "!start")
         await self.drain()
         self.assertTrue(self.s.allowed())
@@ -225,7 +230,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.push(10,"quit")
         self.push(2,"!start")
         self.assertEqual(self.loop.queue.qsize(), 0)
-        self.assertEqual(self.s.step, 3)
+        self.assertIsNone(self.s.line.since)
         self.assertTrue(self.s.allowed())
 
     async def test_full_stop_then_older_start_and_replay(self):
@@ -265,7 +270,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
             self.push(i,cmd)
         await self.drain()
         self.assertEqual(self.s.dialogue.answered, at)
-        self.assertEqual(self.s.step, 0)
+        self.assertEqual(self.s.line.since, at)
         self.s.tracks = [dict(what="追蹤",status="open",quote="好",said_at=START,ask_after=None,asked_at=None)]
         self.push(11, "!forget 2")
         await self.drain()
@@ -313,7 +318,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.s.outcome, "partial")
         self.assertEqual(self.s.state["conversation_history"][-1]["content"], "先說。")
         self.assertFalse(self.s.allowed())
-        self.assertEqual(self.s.step, 3)
+        self.assertIsNone(self.s.line.since)
         self.assertEqual(sum(e.name=="dialogue.reply_failed" for e in self.s.events),1)
         self.sender.codes = ["forbidden"]
         self.push(4,"第二次")
@@ -416,7 +421,10 @@ class Service(unittest.IsolatedAsyncioTestCase):
         await self.start()
         self.push(3, "已整理的原話")
         await self.drain()
-        self.now += 37
+        self.now += 2
+        await self.s.prepare()
+        self.assertFalse(self.s.hook.pending)
+        self.now += 35
         started = asyncio.Event()
 
         async def generating(*args):
@@ -448,6 +456,179 @@ class Service(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertFalse(self.s.ready)
         self.assertEqual(self.s.life.unanswered,0)
+
+    def plan(self, *beats, promises=()):
+        self.s.hook.organize = lambda ask: (
+            dict(quiet=False, thread="露西亞在看書", promises=list(promises), beats=list(beats)), ask.tracks)
+
+    async def advance(self, seconds):
+        end = self.now + seconds
+        while (wait := self.s.delay()) is not None and self.now + wait <= end:
+            self.now += wait
+            await self.s.prepare()
+            await self.s.deliver()
+        self.now = self.sender.at = end
+
+    def spoken(self):
+        return [m for m in self.s.state["conversation_history"] if "event" in m]
+
+    def reasons(self):
+        return [m["reason"] for e, m in self.metrics if e == "decision"]
+
+    async def test_note_is_shown_but_never_saved(self):
+        """V10：旁白和台詞同一則送出，回執、歷史、!hist、提示詞與日誌都沒有旁白。"""
+        unique = "露西亞轉著獨一無二的筆"
+        await self.start()
+        seen = []
+        generate = self.s.generate
+        self.s.generate = lambda state, config: seen.append(str(state)) or generate(state, config)
+        self.push(3, "嗨")
+        await self.drain()
+        self.plan(dict(after=45, do="說筆", note=unique))
+        await self.advance(48)
+        self.assertEqual(self.sender.sent[-1], f"-# 過了一會兒 · {unique}\n今天好嗎？")
+        self.assertEqual([m["content"] for m in self.spoken()], ["今天好嗎？"])
+        self.plan(dict(after=45, do="說書"))
+        self.push(4, "你在幹嘛")
+        await self.drain()
+        self.push(5, "!hist")
+        await self.drain()
+        self.assertIn("今天好嗎？", self.sender.sent[-1])
+        await self.db.close(True)
+        await self.open()
+        rows = await self.db.call(
+            lambda: self.db.db.execute("SELECT content FROM parts UNION ALL SELECT content FROM turns").fetchall())
+        self.assertEqual(sum(unique in s for s in self.sender.sent), 1)
+        for text in (*[str(r[0]) for r in rows], *seen, str(self.metrics),
+                     str(self.s.state["conversation_history"])):
+            self.assertNotIn(unique, text)
+        self.assertIn(("narration", dict(plain_note=False)), self.metrics)
+
+    async def test_changed_platform_text_is_unknown(self):
+        await self.start()
+        self.push(3, "嗨")
+        await self.drain()
+        self.plan(dict(after=45, do="說筆", note="露西亞轉筆"))
+        send = self.sender.send
+
+        async def changed(*args):
+            receipt, code = await send(*args)
+            return replace(receipt, content="旁白和台詞都變了"), code
+
+        self.sender.send = changed
+        await self.advance(48)
+        self.assertFalse(self.spoken())
+        self.assertFalse(self.s.allowed())
+        self.s.delay()
+        self.assertEqual(self.reasons()[-1], "不會主動開口：送達結果不明")
+
+    async def test_disabled_after_crash_is_explained_once(self):
+        """V7"""
+        await self.start()
+        self.push(3, "嗨")
+        await self.drain()
+        await self.advance(5)
+        await self.db.close(False)
+        self.sender.sent.clear()
+        self.metrics.clear()
+        await self.open()
+        for event in ("disconnect", "resumed"):
+            self.gateway.dispatch(event)
+            await self.drain()
+        self.s.delay()
+        warned = [t for t in self.sender.sent if "未正常關閉" in t]
+        self.assertEqual(warned, ["【系統】主動聯絡因上次未正常關閉而暫停，傳 !start 恢復。"])
+        self.assertNotIn("未正常關閉", str(self.s.state["conversation_history"]))
+        self.assertIn("不會主動開口：上次未正常關閉", self.reasons())
+        await self.advance(600)
+        self.assertFalse(self.spoken())
+        calls = self.s.hook.calls
+        self.push(4, "!start")
+        await self.drain()
+        await self.advance(46)
+        self.assertEqual(self.s.hook.calls, calls + 1)
+        self.assertEqual(len(self.spoken()), 1)
+
+    async def test_every_way_to_be_silent_has_a_reason(self):
+        self.s.delay()
+        self.assertEqual(self.reasons(), ["不會主動開口：尚未同意"])
+        await self.start()
+        self.push(3, "嗨")
+        await self.drain()
+        for action, reason in (
+            (lambda: self.push(4, "!stop"), "主動功能已停用"),
+            (lambda: self.push(5, "!start"), None),
+            (lambda: self.gateway.dispatch("disconnect"), "離線"),
+        ):
+            before = len(self.reasons())
+            action()
+            await self.drain()
+            for _ in range(3):
+                self.s.delay()
+            new = [r for r in self.reasons()[before:] if r.startswith("不會主動開口")]
+            self.assertEqual(new, [f"不會主動開口：{reason}"] if reason else [])
+
+    async def test_disconnect_keeps_the_line(self):
+        await self.start()
+        self.push(3, "嗨")
+        await self.drain()
+        self.s.generate = lambda *args: dict(response=f"第{self.sender.count}件事。", response_outcome="ok")
+        await self.advance(10)
+        for away, spoken, reason in ((20, 1, None), (400, 1, "逾期跳過")):
+            self.gateway.dispatch("disconnect")
+            await self.drain()
+            await self.advance(away)
+            before = len(self.reasons())
+            self.gateway.dispatch("resumed")
+            await self.drain()
+            await self.advance(20)
+            self.assertEqual(len(self.spoken()), spoken)
+            self.assertEqual("逾期跳過" in self.reasons()[before:], bool(reason))
+        await self.advance(300)
+        self.assertGreater(len(self.spoken()), 1)
+
+    async def test_promise_waits_for_reconnect_but_not_after_unknown(self):
+        quote = "十分鐘後叫你。"
+        for code, sent in (("ok", 1), ("unknown", 1)):
+            with self.subTest(code):
+                await self.start() if not self.s.allowed() else None
+                self.provider.stream = lambda *args: iter([quote])
+                self.push(int(time.monotonic_ns()), "想睡一下")
+                await self.drain()
+                self.plan(promises=[dict(id=0, what="叫醒", quote=quote, minutes=10)])
+                await self.advance(5)
+                self.assertEqual(len(self.s.line.promises), 1)
+                self.gateway.dispatch("disconnect")
+                await self.drain()
+                await self.advance(700)
+                self.assertEqual(len(self.s.line.promises), 1)
+                self.sender.sent.clear()
+                self.sender.codes = [code]
+                self.gateway.dispatch("resumed")
+                await self.drain()
+                await self.advance(5)
+                self.assertEqual(len(self.sender.sent), sent)
+                self.assertTrue(self.sender.sent[0].startswith("-# 11 分鐘後 · "))
+                self.assertFalse(self.s.line.promises)
+                self.s.paused = False
+                await self.advance(60)
+                due = [e for e in self.s.events if e.name == "life.promise_due"]
+                self.assertEqual(len({e.turn_id for e in due}), len(due))
+                self.assertEqual(sum("11 分鐘後" in t for t in self.sender.sent), sent)
+                self.s.state["conversation_history"].clear()
+
+    async def test_quiet_mode_still_keeps_old_words(self):
+        """停用時不安排開口，原話快放不下才整理追蹤。"""
+        await self.start()
+        self.push(3, "!stop")
+        for i in range(15):
+            self.push(10 + i, f"第{i}句")
+        await self.drain()
+        self.assertEqual(self.s.delay(), 0)
+        await self.advance(600)
+        self.assertEqual(self.s.hook.calls, 1)
+        self.assertFalse(self.s.hook.pending)
+        self.assertFalse(self.spoken())
 
     async def test_storage_error_stops_loop(self):
         await self.start()

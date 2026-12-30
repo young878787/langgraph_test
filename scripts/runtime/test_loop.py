@@ -78,7 +78,9 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         for stage in ("organizing", "generating", "ready", "due"):
             with self.subTest(stage), running() as run:
                 await run.session.handle("嗨")
-                loop = await interrupt(run, stage, "我回來了", 60)
+                # 編排在回覆後立刻開始，其餘三種停在第一拍前後；都在新回覆的第一拍之前結束。
+                seconds = 40 if stage == "organizing" else 60
+                loop = await interrupt(run, stage, "我回來了", seconds)
                 self.assertEqual([t for t, _ in run.answers], ["嗨", "我回來了"])
                 self.assertEqual(spoken(run), [])
                 self.assertFalse([s for s in run.printed if "💬" in s])

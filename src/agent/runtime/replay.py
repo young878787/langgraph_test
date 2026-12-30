@@ -11,10 +11,12 @@ from unittest.mock import patch
 
 from agent import history_store
 from agent.config import AgentConfig
+from agent.events import line
 from agent.graph import build_graph, new_state
 from agent.llm.providers import MockProvider
 from agent.nodes.response import generate_response
 from agent.scenarios import CASES
+from agent.tracking.organize import simple_plan
 from agent.tracking.tracks import update
 
 from .loop import Loop, Session
@@ -34,17 +36,15 @@ class Replies(MockProvider):
                 if "牙醫" in messages[-1]["content"]
                 else "上次說的事情進行得怎樣了？"
             )
-        elif "只自言自語" in messages[-1]["content"]:
-            yield f"第{self.index}次數窗外的雨聲。"
         else:
             yield f"第{self.index}句我有仔細聽到啦。"
             yield "你說的細節還真有意思。"
 
 
-def fixture(lines, tracks):
-    """只替代模型傳回的異動；更新與素材選取走正式程式。"""
-    changes = []
-    for _, text in lines:
+def fixture(ask):
+    """只替代模型傳回的內容；更新、核對與計時走正式程式。"""
+    changes, tracks = [], ask.tracks
+    for _, text in ask.lines:
         if text == CASES["S4"][2]:
             changes.append(dict(what="電影", quote=text, status="blocked"))
         if text == CASES["L1"][0]:
@@ -61,8 +61,27 @@ def fixture(lines, tracks):
             )
         if text == CASES["L2"][7]:
             changes.append(dict(id=1, what="牙醫", quote=text, status="closed"))
-    quiet = lines[-1][1] in {CASES["S5"][-1], CASES["L1"][-1], CASES["L2"][3]}
-    return quiet, update(tracks, changes, lines)
+    quiet = bool(ask.lines) and ask.lines[-1][1] in {
+        CASES["S5"][-1],
+        CASES["L1"][-1],
+        CASES["L2"][3],
+    }
+    promises = [
+        dict(what="叫醒休息的對方", quote=quote, minutes=10, note="露西亞闔上書")
+        for s in ask.line.said
+        for quote in re.findall(r"[^。\n]*休息十分鐘[^。\n]*。", s.text)
+        if s.fresh
+    ]
+    plan = simple_plan(ask, quiet=quiet, promises=promises)
+    return plan, update(tracks, changes, ask.lines)
+
+
+def spacing(times, start):
+    """每一拍和上一句的間隔都在允許範圍內。"""
+    gaps = [b - a for a, b in zip([start, *times], times, strict=False)]
+    return bool(gaps) and all(
+        line.gap(i) * 0.5 <= g <= line.gap(i) * 1.5 for i, g in enumerate(gaps)
+    )
 
 
 class Replay:
@@ -175,18 +194,14 @@ class Replay:
                     count = len(self.auto)
                     await self.until(start + 600)
                     if self.key == "L1" and i == 9:
-                        expected = (
-                            [60, 150, 330]
-                            if self.session.dialogue.question
-                            else [45, 120, 300]
-                        )
-                        self.checks["三次主動時間與次序"] = [
-                            t - start for t, _, _ in self.auto
-                        ] == expected and [
+                        steps = [
                             e.data["step"]
                             for e in self.session.events
                             if e.name == "life.silence_due"
-                        ] == [1, 2, 3]
+                        ]
+                        self.checks["主動間隔與次序"] = steps == [
+                            *range(1, len(steps) + 1)
+                        ] and spacing([t for t, _, _ in self.auto], start)
                     elif self.key != "S4":
                         self.checks["道別後安靜"] = len(self.auto) == count
                 elif self.key == "S6" and i == 2:
@@ -284,7 +299,7 @@ class Replay:
                 "電影" not in text for _, _, text in self.auto
             )
         if self.key == "S5":
-            self.checks["整理上限"] = self.session.hook.calls <= 1
+            self.checks["編排上限"] = self.session.hook.calls <= len(lines)
         if self.key == "S6":
             self.checks["念頭情境一致"] = all(self.scenes)
         if self.key == "L1":

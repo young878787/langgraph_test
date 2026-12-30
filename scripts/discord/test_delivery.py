@@ -59,7 +59,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             await s.prepare()
             platform = Platform()
 
-            async def send(name, result, items):
+            async def send(name, result, items, note, plain):
+                self.assertIn(" · 露西亞", note)
                 await platform.send(result["response"])
                 return "真的送到了。", ""
 
@@ -73,7 +74,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 platform.release.set()
                 await task
             self.assertEqual(s.life.unanswered, 1)
-            self.assertEqual(s.last_line, "真的送到了。")
+            self.assertEqual(s.line.said[-1].text, "真的送到了。")
 
 
 if __name__ == "__main__":
