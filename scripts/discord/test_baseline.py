@@ -1,0 +1,34 @@
+import unittest
+from unittest.mock import patch
+
+from fixtures import appraiser, scenario
+
+from agent.perception import rushia_appraisal
+
+
+class Baseline(unittest.IsolatedAsyncioTestCase):
+    async def test_cli_output_and_state(self):
+        """29bd4a3 的固定時鐘、Random(20) 與 S5 假模型。"""
+        with patch.object(rushia_appraisal, "shared_appraiser", appraiser), scenario() as run:
+            start = run.now
+            await run.session.handle("嗨")
+            await run.until(start + 45)
+            first = "第1句我有仔細聽到啦。你說的細節還真有意思。"
+            second = "第2句我有仔細聽到啦。你說的細節還真有意思。"
+            self.assertEqual(run.printed, [
+                f"Wed 21:00:00 你：嗨\n露西亞：{first}", f"\n💬 露西亞: {second}",
+            ])
+            state = run.session.state
+            self.assertEqual(state["conversation_history"], [
+                dict(role="user", content="嗨"),
+                dict(role="assistant", content=first),
+                dict(role="assistant", content=second, event="life.silence_due", at=start + 45),
+            ])
+            self.assertEqual(list(state["affect"].now.values()),
+                             [0.0725, 0.121847578125, 0.55, 0.5725, 0.7, 0.39])
+            self.assertEqual(run.session.life.last_interaction, start)
+            self.assertEqual(run.session.life.unanswered, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
