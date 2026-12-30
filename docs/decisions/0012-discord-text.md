@@ -2,7 +2,7 @@
 
 - 狀態：採用
 - 日期：2026-12-30
-- 來源：Discord 私訊計畫 §1、§5.2，離線測試與 [ADR 0011](0011-prepared-proactive-lines.md)
+- 來源：[計畫書](../plans/completed/2026-12-29-discord-text-server.md) §1、§5.2，離線測試與 [ADR 0011](0011-prepared-proactive-lines.md)
 
 ## 背景
 
