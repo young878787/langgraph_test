@@ -89,8 +89,8 @@ flowchart TD
 | `history_store` | 連續對話模式的原文存檔 `load`、`save`、`clear`；`write_replacing`、`set_aside` 供兩份存檔共用 | 檔案 IO |
 | `affect_store` | 連續對話模式的六欄情緒存檔 `load`、`save`、`clear` | 檔案 IO |
 | `logger` | 寫 `logs/runtime/error.log`、`logs/runtime/prompts.md` | 檔案 IO |
-| `events`、`tracking` | 事件與作息規則、追蹤更新及素材 | 純計算，organize 另有模型請求 |
-| `runtime` | 常駐佇列、背景整理、生命與追蹤存檔、情境回放 | asyncio、檔案 |
+| `events`、`tracking` | 事件與作息規則、情境線與承諾的核對、追蹤更新及素材 | 純計算，organize 另有模型請求 |
+| `runtime` | 常駐佇列、背景編排、生命、追蹤與情境線存檔、情境回放 | asyncio、檔案 |
 | `scenarios` | `CASES` 六短兩長情境台詞 | 純 |
 | `utils` | `clamp` | 純 |
 | `affect.params` | 六欄參數表 `FIELDS`（平常值、半衰期、底色層範圍、承載權重、壓低誰）與引擎常數 | 純 |

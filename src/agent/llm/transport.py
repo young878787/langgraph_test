@@ -1,4 +1,7 @@
-"""vLLM 單程序共用一條 HTTP/1.1 連線。持有名額直到串流結束或關閉。"""
+"""vLLM 單程序一次只送一個請求，持有名額直到串流結束或關閉。
+
+聊天與背景工作各留一條 HTTP/1.1 連線：取消背景工作會關掉它的連線，不能連累下一則回覆重新建連。
+"""
 
 import asyncio
 import atexit
@@ -14,7 +17,8 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 _slot = threading.Lock()
-_idle = None
+# 鍵是「是不是背景工作」，值是 (origin, conn)。只在持有名額時存取。
+_idle = {}
 _log = logging.getLogger(__name__)
 
 
@@ -60,10 +64,8 @@ async def run_background(fn, *args):
 
 
 def _close_idle():
-    global _idle
-    if _idle:
-        _idle[1].close()
-        _idle = None
+    while _idle:
+        _idle.popitem()[1][1].close()
 
 
 atexit.register(_close_idle)
@@ -78,8 +80,8 @@ def remaining(deadline):
 
 @contextmanager
 def open_sse(request, timeout):
-    global _idle
     job = _background.get()
+    lane = job is not None
     deadline = time.monotonic() + timeout
     url = urlsplit(request.full_url)
     if url.scheme not in ("http", "https") or not url.hostname:
@@ -92,13 +94,12 @@ def open_sse(request, timeout):
         return
 
     origin = (url.scheme, url.hostname, url.port)
-    if _idle and (_idle[0] != origin or select.select([_idle[1].sock], [], [], 0)[0]):
-        _close_idle()
-    reused = bool(_idle)
-    if _idle:
-        _, conn = _idle
-        _idle = None
-    else:
+    known, conn = _idle.pop(lane, (None, None))
+    if conn and (known != origin or select.select([conn.sock], [], [], 0)[0]):
+        conn.close()
+        conn = None
+    reused = conn is not None
+    if not reused:
         cls = (
             http.client.HTTPSConnection
             if url.scheme == "https"
@@ -129,11 +130,11 @@ def open_sse(request, timeout):
                         and response.isclosed()
                         and (not job or job.detach())
                     ):
-                        _idle = (origin, conn)
+                        _idle[lane] = origin, conn
                 except (OSError, http.client.HTTPException):
                     pass
     finally:
-        if not _idle:
+        if lane not in _idle:
             if job:
                 job.detach()
             conn.close()

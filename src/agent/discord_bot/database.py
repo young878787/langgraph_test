@@ -9,10 +9,10 @@ from functools import partial
 
 from agent import affect_store, history_store
 from agent.affect.engine import vent
-from agent.events import life
+from agent.events import life, line
 from agent.graph import new_state
 from agent.nodes.writeback import partial_ratio
-from agent.runtime.store import parse_life, parse_tracks
+from agent.runtime.store import parse_life, parse_line, parse_tracks
 
 SCHEMA = """
 CREATE TABLE profile (
@@ -49,8 +49,9 @@ def feelings(state):
     return dict(version=1, **asdict(state["affect"]), levels=state["affect_levels"])
 
 
-def snapshot(state, rhythm, tracks):
-    return json.dumps(dict(affect=feelings(state), life=asdict(rhythm), tracks=tracks))
+def snapshot(state, rhythm, tracks, story=None):
+    return json.dumps(dict(affect=feelings(state), life=asdict(rhythm), tracks=tracks,
+                           line=asdict(story or line.Line())))
 
 
 def parse_affect(data):
@@ -114,17 +115,20 @@ class Database:
             data = json.loads(row["snapshot"])
             state["affect"], state["affect_levels"] = parse_affect(data["affect"])
             rhythm, tracks = parse_life(data["life"]), parse_tracks(data)
+            # 舊快照沒有情境線，當成還沒開始。
+            self.line = parse_line(data["line"]) if "line" in data else line.Line()
             consent = row["consent"]
             self.paused = bool(row["paused"])
             self.revocation = int(row["revoked"])
-            if not row["clean"] and consent == "on":
+            self.unclean = not row["clean"] and consent == "on"
+            if self.unclean:
                 consent = "quiet"
             for unfinished in db.execute("SELECT * FROM turns WHERE outcome IS NULL").fetchall():
                 rhythm = self._recover(unfinished, state, rhythm, config)
             self._trim(config.max_history_turns)
             state["conversation_history"] = self._history()
             db.execute("UPDATE profile SET clean=0, consent=?, snapshot=?",
-                       (consent, snapshot(state, rhythm, tracks)))
+                       (consent, snapshot(state, rhythm, tracks, self.line)))
             self._expire(now)
             seen = dict(db.execute("SELECT message,at FROM seen"))
             last = db.execute("SELECT outcome FROM turns ORDER BY id DESC LIMIT 1").fetchone()
@@ -138,6 +142,9 @@ class Database:
         result = "unknown" if parts and not parts[-1]["message"] else "interrupted"
         self.db.execute("UPDATE turns SET outcome=?,delivery=?,visible=?,recovery=NULL WHERE id=?",
                         ("partial" if text else "failed", result, bool(text), turn))
+        if kind == "reply":
+            # 這則訊息進來時還沒重存快照，之前安排的拍一併作廢。
+            self.line = line.heard(self.line, row["at"])
         if kind == "reply" and row["recovery"]:
             info = json.loads(row["recovery"])
             affect, levels = parse_affect(info["affect"])
@@ -172,8 +179,11 @@ class Database:
             return db.execute("INSERT INTO turns(kind,at,message,content) VALUES('reply',?,?,?)",
                               (at, message, content)).lastrowid
 
-    def before(self, turn, kind, at, seq, nonce, candidate, track=None):
+    def before(self, turn, kind, at, seq, nonce, candidate, track=None, saved=None):
+        """送件前記錄。saved 是已扣掉這次開口的快照，中斷後不會再說同一筆。"""
         with self.db as db:
+            if saved is not None:
+                db.execute("UPDATE profile SET snapshot=?", (saved,))
             if turn is None:
                 turn = db.execute("INSERT INTO turns(kind,at) VALUES(?,?)", (kind, at)).lastrowid
             info = dict(track=track)

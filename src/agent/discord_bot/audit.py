@@ -10,7 +10,7 @@ FIELDS = {
     "turn", "reason", "queue_ms", "appraisal_ms", "degraded", "deltas", "affect",
     "temperature", "attempts", "purpose", "first_ms", "generate_ms", "delivery_ms",
     "generation", "delivery", "outcome", "error", "storage_ms", "total_ms", "due_ms",
-    "platform_ms",
+    "platform_ms", "plain_note",
 }
 MAX_BYTES = 4 * 1024 * 1024
 

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sqlite3
@@ -16,6 +17,8 @@ from agent.affect.engine import advance, overflow, vent
 from agent.config import AgentConfig
 from agent.discord_bot.audit import Audit
 from agent.discord_bot.database import Database, Receipt, erase, snapshot
+from agent.discord_bot.session import BotSession
+from agent.events import line
 from agent.nodes.appraise import appraise
 from agent.nodes.writeback import partial_ratio
 
@@ -53,6 +56,56 @@ def crash(path, stop):
         if count + 1 == stop:
             os._exit(7)
         count += 2
+
+
+QUOTE = "十分鐘後叫你。"
+
+
+class FileSender:
+    """把送出的內容記在檔案，中止後仍可數送了幾次。"""
+
+    def __init__(self, path, stop=""):
+        self.path, self.stop = path, stop
+
+    async def send(self, text, key, valid, cancel):
+        if cancel.is_set() or not valid():
+            return None, "cancelled"
+        if self.stop == "before":
+            os._exit(7)
+        with self.path.open("a", encoding="utf8") as stream:
+            stream.write(text.replace("\n", "|") + "\n")
+        if self.stop == "after":
+            os._exit(7)
+        return Receipt(str(1000 + self.path.stat().st_size), text, NOW + 600), "ok"
+
+
+async def keep_promise(folder, stop="", first=False):
+    """說好十分鐘後回來。stop 是中止的時機；不中止就說完並正常關閉。"""
+    db = Database(folder / "chat.sqlite3")
+    restored = await db.call(db.open, BINDING, CONFIG, NOW)
+    now = [NOW]
+
+    def generate(state, config):
+        if stop == "generating":
+            os._exit(7)
+        return dict(response="十分鐘到了，起來。", response_outcome="ok")
+
+    session = BotSession(CONFIG, restored, db, FileSender(folder / "sent", stop), lambda *a, **k: None,
+                         clock=lambda: now[0], appraiser=appraiser(), generate=generate)
+    session.online, session.consent = True, "on"
+    session.event("dialogue.user_returned")
+    session.refresh()
+    if first:
+        promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600, "露西亞闔上書")
+        session.line = line.Line(promises=(promise,), shown=NOW)
+        await session.commit()
+        if stop == "timing":
+            os._exit(7)
+    now[0] = NOW + 600
+    await session.prepare()
+    await session.deliver()
+    await db.close(True)
+    return session
 
 
 class Storage(unittest.TestCase):
@@ -95,6 +148,44 @@ class Storage(unittest.TestCase):
                         previous = current
                     finally:
                         db._close(False)
+
+    def test_promise_at_most_once(self):
+        """V6：計時中、寫台詞中、送件前、送件後未收到回執各中止一次再重開。"""
+        for stop, total in (("timing", 1), ("generating", 1), ("before", 0), ("after", 1)):
+            with self.subTest(stop=stop):
+                folder = self.root / stop
+                folder.mkdir()
+                result = subprocess.run([sys.executable, "-B", __file__, str(folder), stop], timeout=30, cwd=ROOT)
+                self.assertEqual(result.returncode, 7)
+                for _ in range(2):
+                    session = asyncio.run(keep_promise(folder))
+                    self.assertEqual(session.line.promises, ())
+                sent = folder / "sent"
+                lines = sent.read_text(encoding="utf8").splitlines() if sent.exists() else []
+                self.assertEqual(lines, ["-# 10 分鐘後 · 露西亞闔上書|十分鐘到了，起來。"] * total)
+
+    def test_snapshot_without_line(self):
+        db = Database(self.path)
+        state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
+        old = json.loads(snapshot(state, rhythm, tracks))
+        del old["line"]
+        db.commit(json.dumps(old), "on", NOW)
+        db._close(True)
+        db.open(BINDING, CONFIG, NOW)
+        self.assertEqual(db.line, line.Line())
+        db._close(True)
+
+    def test_reply_cut_off_drops_planned_beats(self):
+        db = Database(self.path)
+        state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
+        promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600)
+        story = line.Line(since=NOW, beats=(line.Beat(45, "看書"),), promises=(promise,))
+        db.commit(snapshot(state, rhythm, tracks, story), "on", NOW)
+        db.receive("1", NOW + 5, "嗨")
+        db._close(False)
+        db.open(BINDING, CONFIG, NOW + 10)
+        self.assertEqual((db.line.since, db.line.beats, db.line.promises), (None, (), (promise,)))
+        db._close(True)
 
     @property
     def initial(self):
@@ -186,7 +277,9 @@ class Storage(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
+    if len(sys.argv) == 3 and sys.argv[2].isdecimal():
         crash(Path(sys.argv[1]), int(sys.argv[2]))
+    elif len(sys.argv) == 3 and Path(sys.argv[1]).is_dir():
+        asyncio.run(keep_promise(Path(sys.argv[1]), sys.argv[2], first=True))
     else:
         unittest.main()

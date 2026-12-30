@@ -2,7 +2,7 @@
 
 .venv/Scripts/python.exe -B scripts/runtime/check_prepared.py ready     R1 準時，約 2 分鐘
 .venv/Scripts/python.exe -B scripts/runtime/check_prepared.py content   R2 內容，約 8 分鐘，全文印在標準輸出
-.venv/Scripts/python.exe -B scripts/runtime/check_prepared.py reply     R3 首字，約 2 分鐘
+R3 首字改由 check_line.py reply 量測。
 """
 
 import asyncio
@@ -47,10 +47,20 @@ class Live:
         self.shift = run.now - time.time()
         self.session.clock = lambda: time.time() + self.shift
         self.session.show_history = lambda state: None
+        self.arranged = asyncio.Event()
+        plan = self.session.plan
+
+        async def arrange():
+            await plan()
+            if self.session.planning_at() is None:
+                self.arranged.set()
+
+        self.session.plan = arrange
 
     async def say(self, text):
         """回傳從送出到第一段文字的秒數；沒有回覆算無限大。"""
         first = []
+        self.arranged.clear()
         self.run.inject = lambda: first.append(time.perf_counter())
         started = time.perf_counter()
         await self.loop.submit(text)
@@ -64,11 +74,15 @@ class Live:
 
     def due(self):
         upcoming = self.session.upcoming(self.session.clock())
-        return upcoming[1] if upcoming and self.session.step == 0 else None
+        return upcoming[1] if upcoming and self.session.line.step == 0 else None
+
+    async def planned(self):
+        """等回覆後的編排做完。"""
+        await asyncio.wait_for(self.arranged.wait(), 60)
 
 
 async def ready():
-    """R1：整理加生成的秒數，以及到期至顯示的秒數。"""
+    """R1：生成的秒數，以及到期至顯示的秒數。"""
     took, lags, notes = [], [], []
     with opened("L1") as run:
         live = Live(run)
@@ -83,9 +97,6 @@ async def ready():
                 took.append(time.perf_counter() - started)
                 if took[-1] < life.LEAD:
                     live.shift += session.target[1] - session.clock() - 0.2
-            elif fresh and session.step == 3:
-                notes.append(session.decisions[-1][1])
-                settled.set()
 
         def finished():
             due = session.target[1]
@@ -101,13 +112,14 @@ async def ready():
             if len(took) == SAMPLES:
                 break
             await live.say(text)
+            await live.planned()
             if at := live.due():
                 settled.clear()
                 await live.skip_to(at - life.LEAD)
                 await asyncio.wait_for(settled.wait(), 60)
         await live.loop.submit("quit")
         await task
-    print(f"整理＋生成 {len(took)} 次：{summary(took)}")
+    print(f"生成 {len(took)} 次：{summary(took)}")
     print(f"到期至顯示或丟棄 {len(lags)} 次：{summary(lags)}")
     print("結果", {note: notes.count(note) for note in dict.fromkeys(notes)})
     return (
@@ -118,70 +130,11 @@ async def ready():
     )
 
 
-async def group(stage):
-    """R3：在 stage 開始 0.2 秒後送出訊息，量那一則回覆的首字。stage 為空就是沒有背景工作。"""
-    firsts = []
-    with opened("L1") as run:
-        live = Live(run)
-        session, reached = live.session, asyncio.Event()
-        events = asyncio.get_running_loop()
-        hit = []
-
-        def signal(name, fn):
-            def call(*args):
-                if name == stage:
-                    hit.append(name)
-                    events.call_soon_threadsafe(reached.set)
-                return fn(*args)
-
-            return call
-
-        # 量取消生成時不必真的整理，省下等待；被取消的生成與之後的回覆都是真的。
-        session.hook.organize = (
-            (lambda lines, tracks: (False, tracks))
-            if stage == "生成"
-            else signal("整理", session.hook.organize)
-        )
-        session.generate = signal("生成", session.generate)
-        prepare = session.prepare
-
-        async def ended():
-            await prepare()
-            reached.set()
-
-        session.prepare = ended
-        task = asyncio.create_task(live.loop.run())
-        await live.say("嗨")
-        for text in LINES * 2:
-            if len(firsts) == SAMPLES:
-                break
-            hit.clear()
-            reached.clear()
-            if stage and (at := live.due()):
-                await live.skip_to(at - life.LEAD)
-                await asyncio.wait_for(reached.wait(), 60)
-                await asyncio.sleep(0.2)
-            running = live.loop.background is not None
-            seconds = await live.say(text)
-            if not stage or (hit and running):
-                firsts.append(seconds)
-        await live.loop.submit("quit")
-        await task
-    p95 = np.percentile(firsts, 95, method="higher")
-    print(f"{stage or '無背景'} {len(firsts)} 次：{summary(firsts)}")
-    return len(firsts) == SAMPLES and p95 < 3
-
-
 def summary(values):
     if not values:
         return "沒有樣本"
     middle, high = (np.percentile(values, p, method="higher") for p in (50, 95))
     return f"中位 {middle:.3f}、P95 {high:.3f}、最大 {max(values):.3f} 秒"
-
-
-async def reply():
-    # 同時跑會互相搶 vLLM，三組依序量。
-    return all([await group(stage) for stage in ("", "整理", "生成")])
 
 
 async def content():
@@ -195,10 +148,10 @@ async def content():
                 rows = []
 
                 def watched(session=session, confirm=confirm, rows=rows):
-                    step, result = session.step, session.ready[1]
+                    result = session.ready[1]
                     sent = confirm()
                     if result:
-                        rows.append((step, result["response"], sent))
+                        rows.append((result["response"], sent))
                         if not sent:
                             print(
                                 f"（擋下：{session.decisions[-1][1]}）{result['response']}"
@@ -210,15 +163,7 @@ async def content():
                 if not ok:
                     failures.append((index, key, "自動判定"))
                 made += len(rows)
-                for step, text, sent in rows:
-                    if not sent:
-                        blocked.append(text)
-                    elif step == 2 and (
-                        any(word in text for word in ("你", "妳", "？", "?", "露西亞"))
-                        or key == "L1"
-                        and any(word in text for word in ("面試", "便當", "黃光"))
-                    ):
-                        failures.append((index, key, text))
+                blocked += [text for text, sent in rows if not sent]
                 passed &= ok
     print(f"\n生成 {made} 句，擋下 {len(blocked)} 句：{blocked}")
     print("未通過", failures)
@@ -228,5 +173,5 @@ async def content():
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf8", line_buffering=True)
     print("六欄模型", shared_appraiser().warm_up() or "正常")
-    part = {"ready": ready, "content": content, "reply": reply}[sys.argv[1]]
+    part = {"ready": ready, "content": content}[sys.argv[1]]
     raise SystemExit(int(not asyncio.run(part())))

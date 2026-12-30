@@ -5,6 +5,7 @@ from typing import Callable
 
 from agent.affect.cards import build_messages, turn_thought
 from agent.config import AgentConfig
+from agent.history_store import for_prompt
 from agent.llm.output_parser import (
     clean_response,
     complete_clauses,
@@ -70,7 +71,9 @@ def generate_response(
     送出一部分後中斷則保留已送出的部分（沒收完的子句不送）、標為 partial，不再重試。原因只寫在 response_error，不得當成台詞（契約 C15）。
     """
     expression = state["expression"]
-    history = state["conversation_history"] if state.get("memory_enabled") else []
+    history = (
+        for_prompt(state["conversation_history"]) if state.get("memory_enabled") else []
+    )
     messages = build_messages(
         state["user_input"],
         history,

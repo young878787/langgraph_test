@@ -10,6 +10,9 @@ from pathlib import Path
 
 HISTORY_PATH = Path(__file__).parent.parent.parent / "data" / "chat_history.json"
 _VERSION = 2
+# 主動發話的事件。送進提示詞時只帶最近幾則，完整原文仍留在存檔。
+PROACTIVE = ("life.silence_due", "life.promise_due", "life.contact_due")
+PROMPT_LINES = 6
 
 
 def write_replacing(path: Path, data: dict) -> None:
@@ -49,7 +52,7 @@ def _parse(text: str) -> list[dict[str, str]]:
         if data["version"] == 2 and "event" in entry:
             if (
                 entry["role"] != "assistant"
-                or entry["event"] not in ("life.silence_due", "life.contact_due")
+                or entry["event"] not in PROACTIVE
                 or not isinstance(entry.get("at"), (int, float))
             ):
                 raise ValueError("主動發話格式不符")
@@ -75,6 +78,13 @@ def recent(messages, max_turns):
             if not remaining:
                 return messages[index:]
     return messages
+
+
+def for_prompt(messages):
+    """主動台詞不計入輪數，持續活動時會一直增加，提示詞只帶最近 PROMPT_LINES 則。"""
+    lines = [i for i, m in enumerate(messages) if "event" in m]
+    old = set(lines[:-PROMPT_LINES])
+    return [m for i, m in enumerate(messages) if i not in old]
 
 
 def load(max_turns: int, *, include_pending: bool = False) -> list[dict[str, str]]:

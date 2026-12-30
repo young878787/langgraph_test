@@ -1,7 +1,9 @@
 """沿用 Session 的角色規則，所有對外可見狀態都經同一個 Loop 提交。"""
 import asyncio
 import time
+from dataclasses import replace
 
+from agent.events import line
 from agent.graph import build_graph
 from agent.runtime.loop import Session
 
@@ -27,11 +29,10 @@ class BotSession(Session):
         self.revoked = False
         self.settlement = {}
         self.clear_pending = False
-        super().__init__(config, state, None, None, None, restored=(rhythm, tracks),
+        super().__init__(config, state, None, None, None, restored=(rhythm, tracks, db.line),
                          send_line=self.proactive, output=lambda _: None, **options)
         self.graph = build_graph(config, appraiser=appraiser, clock=self.clock, provider=provider,
                                  deliver=self.delivery)
-        self.batch = len(self.hook.pending) >= 15
 
     def record(self, reason):
         super().record(reason)
@@ -43,11 +44,39 @@ class BotSession(Session):
 
     def delay(self):
         if not self.dialogue.connected or self.consent == "off":
+            self.explain(self.clock())
             return None
         return super().delay()
 
+    def speakable(self):
+        return self.allowed()
+
     def upcoming(self, now):
         return super().upcoming(now) if self.allowed() else None
+
+    def planning_at(self):
+        if self.allowed():
+            return super().planning_at()
+        # 停用時不安排開口，只在原話快放不下時整理追蹤，每輪最多一次。
+        crowded = len(self.hook.pending) >= 15 and self.tried != self.turn
+        return self.clock() if crowded else None
+
+    def idle(self, now):
+        if self.consent == "off":
+            return "尚未同意"
+        if self.revoked or self.consent != "on":
+            return "上次未正常關閉" if self.db.unclean else "主動功能已停用"
+        if self.paused:
+            return "送達結果不明"
+        if not self.online or not self.dialogue.connected:
+            return "離線"
+        # 新訊息或重連正在處理，還不是停用。
+        return self.muted if self.cancel.is_set() else super().idle(now)
+
+    def reopen(self):
+        """重新啟用後，本段對話還在就立刻重新編排。"""
+        self.db.unclean = False
+        self.line = line.reopen(self.line, self.clock())
 
     async def prepare(self):
         previous, prepared = self.hook.calls, self.ready
@@ -68,7 +97,7 @@ class BotSession(Session):
 
     async def commit(self, **changes):
         started = time.monotonic()
-        expired = await self.db.call(self.db.commit, snapshot(self.state, self.life, self.tracks),
+        expired = await self.db.call(self.db.commit, snapshot(self.state, self.life, self.tracks, self.line),
                            self.consent, self.clock(), paused=self.paused, organized=self.clear_pending,
                            limit=self.config.max_history_turns, **changes)
         self.clear_pending = False
@@ -115,11 +144,12 @@ class BotSession(Session):
                    first_ms=candidate.get("ttfb_ms"))
         return await self.transmit("reply", candidate, [])
 
-    async def proactive(self, name, result, items):
-        if len(list(split(result["response"]))) != 1:
+    async def proactive(self, name, result, items, note, plain):
+        if len(list(split(f"-# {note}\n" + result["response"]))) != 1:
             return "", "台詞長度不符"
         self.settlement = dict(turn=None)
-        text, _ = await self.transmit(name, result, items)
+        self.audit("narration", plain_note=plain)
+        text, _ = await self.transmit(name, result, items, note)
         return text, self.settlement["delivery"]
 
     def check_error(self, reason):
@@ -133,7 +163,7 @@ class BotSession(Session):
         if reason != "ok":
             self.audit("transport", reason=reason)
 
-    async def transmit(self, kind, candidate, items):
+    async def transmit(self, kind, candidate, items, note=""):
         proactive = kind != "reply"
         cancel = self.cancel if proactive else asyncio.Event()
 
@@ -141,19 +171,29 @@ class BotSession(Session):
             if not proactive:
                 return self.online
             return (self.allowed() and not self.dialogue.busy and
-                    not self.objection(kind == "life.contact_due", candidate, items, self.clock()))
+                    not self.objection(kind, candidate, items, self.clock()))
 
         pieces = list(split(candidate["response"]))
         text, code = "", "none"
         generation = candidate["response_outcome"]
+        # check_line 已從 self.line 扣掉這次開口，和送件紀錄同一筆交易存好才送。
+        saved = snapshot(self.state, self.life, self.tracks, self.line) if proactive else None
         started = time.monotonic()
         # 每段依賴前一段回執已提交。最末回執留待與狀態同一筆交易。
         for seq, piece in enumerate(pieces):
             key = nonce()
             turn = await self.db.call(self.db.before, self.settlement["turn"], kind, self.clock(),
-                                      seq, key, candidate, items[0]["said_at"] if items else None)
+                                      seq, key, candidate, items[0]["said_at"] if items else None,
+                                      saved)
             self.settlement["turn"] = turn
-            receipt, code = await self.sender.send(piece, key, valid, cancel)
+            shown = f"-# {note}\n{piece}" if note else piece
+            receipt, code = await self.sender.send(shown, key, valid, cancel)
+            if receipt and note:
+                # 旁白只給人看。平台內容和送出的一致，才把台詞本身寫進回執。
+                if receipt.content.strip() == shown.strip():
+                    receipt = replace(receipt, content=piece)
+                else:
+                    receipt, code = None, "unknown"
             if not receipt:
                 self.check_error(code)
                 break

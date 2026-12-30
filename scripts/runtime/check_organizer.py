@@ -5,8 +5,9 @@ from datetime import datetime, timedelta
 import support  # noqa: F401
 
 from agent.config import AgentConfig
+from agent.events.line import Line
 from agent.scenarios import CASES
-from agent.tracking.organize import organize
+from agent.tracking.organize import Ask, organize
 
 
 def check(config, key):
@@ -18,7 +19,10 @@ def check(config, key):
             (start.timestamp() + i * 25 + (575 if i >= 9 else 0), lines[i])
             for i in range(a, b)
         ]
-        quiet, tracks = organize(config, batch, tracks)
+        plan, tracks = organize(
+            config, Ask(batch[-1][0], batch, tracks, Line(), "看窗外下雨")
+        )
+        quiet = plan["quiet"]
         if quiet != (key == "S5" or b == 25):
             return f"第 {b} 輪 quiet={quiet}"
         if key == "S5" and tracks:

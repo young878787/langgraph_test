@@ -150,6 +150,30 @@ class VllmStreamTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_cancelled_background_keeps_the_chat_connection(self):
+        """背景工作用自己的連線，取消後聊天仍沿用原本那條；背景之間也會沿用。"""
+        done = {"pieces": [sse(REPLY)], "reuse": True}
+        self.steps = (done, done, done, {"pieces": [None, sse("遲到")]}, done, done)
+
+        async def run():
+            self.assertEqual(await asyncio.to_thread(self.request_text, SAFETY), REPLY)
+            for _ in range(2):
+                self.assertEqual(await run_background(self.request_text, SAFETY), REPLY)
+            self.arrived.clear()
+            pending = asyncio.create_task(run_background(self.request_text, SAFETY))
+            self.assertTrue(await asyncio.to_thread(self.arrived.wait, SAFETY))
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            self.assertEqual(await asyncio.to_thread(self.request_text, SAFETY), REPLY)
+            self.assertEqual(await run_background(self.request_text, SAFETY), REPLY)
+
+        asyncio.run(run())
+        chat, first, second, cancelled, after, renewed = self.ports
+        self.assertEqual(chat, after)
+        self.assertEqual({first}, {second, cancelled})
+        self.assertEqual(len({chat, first, renewed}), 3)
+
     def test_cancelled_waiter_never_sends_a_stale_request(self):
         self.steps = ({"pieces": [None, sse(REPLY)]}, {"pieces": [sse(REPLY)]})
         queued = threading.Event()
