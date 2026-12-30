@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from pathlib import Path
 from datetime import datetime
 from typing import Optional
@@ -7,6 +8,7 @@ from typing import Optional
 from agent.affect.expression import LABELS, describe
 
 LOG_DIR = Path(__file__).parent.parent.parent / "logs" / "runtime"
+error_sink = ContextVar("error_sink", default=None)
 ERROR_LOG = LOG_DIR / "error.log"
 PROMPT_MD = LOG_DIR / "prompts.md"
 
@@ -54,6 +56,9 @@ def log_error(
         error: 例外物件
         context: 額外的上下文資訊（選用）
     """
+    if sink := error_sink.get():
+        sink(type(error).__name__)
+        return
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
     log_entry = f"""

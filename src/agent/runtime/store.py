@@ -26,43 +26,45 @@ def number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def parse_life(data):
+    state = Life(**data)
+    if not (
+        number(state.change)
+        and all(
+            v is None or number(v) for v in (state.last_interaction, state.contact)
+        )
+        and type(state.unanswered) is int
+        and 0 <= state.unanswered <= 3
+        and type(state.asleep) is bool
+        and isinstance(state.scenes, list)
+        and all(isinstance(s, str) for s in state.scenes)
+    ):
+        raise ValueError
+    return Life(**{**data, "scenes": tuple(state.scenes)})
+
+
 def load_life():
-    def parse(data):
-        state = Life(**data)
+    return read("life_state", Life(), parse_life)
+
+
+def parse_tracks(data):
+    rows = data["tracks"]
+    if not isinstance(rows, list) or len(rows) > 100:
+        raise ValueError
+    for t in rows:
         if not (
-            number(state.change)
-            and all(
-                v is None or number(v) for v in (state.last_interaction, state.contact)
-            )
-            and type(state.unanswered) is int
-            and 0 <= state.unanswered <= 3
-            and type(state.asleep) is bool
-            and isinstance(state.scenes, list)
-            and all(isinstance(s, str) for s in state.scenes)
+            isinstance(t["what"], str)
+            and isinstance(t["quote"], str)
+            and number(t["said_at"])
+            and t["status"] in ("open", "closed", "blocked")
+            and all(v is None or number(v) for v in (t["ask_after"], t["asked_at"]))
         ):
             raise ValueError
-        return Life(**{**data, "scenes": tuple(state.scenes)})
-
-    return read("life_state", Life(), parse)
+    return rows
 
 
 def load_tracks():
-    def parse(data):
-        rows = data["tracks"]
-        if not isinstance(rows, list) or len(rows) > 100:
-            raise ValueError
-        for t in rows:
-            if not (
-                isinstance(t["what"], str)
-                and isinstance(t["quote"], str)
-                and number(t["said_at"])
-                and t["status"] in ("open", "closed", "blocked")
-                and all(v is None or number(v) for v in (t["ask_after"], t["asked_at"]))
-            ):
-                raise ValueError
-        return rows
-
-    return read("tracks", [], parse)
+    return read("tracks", [], parse_tracks)
 
 
 def save_life(state):

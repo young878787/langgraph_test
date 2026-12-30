@@ -15,7 +15,11 @@ def _delivered(state: AgentState) -> float:
     """說出口的比例：完整送出是 1；中斷時看講完了幾句，占這一輪最少句數的多少。"""
     if state["response_outcome"] == "ok":
         return 1.0
-    return min(1.0, len(_SENTENCE_END.findall(state["response"])) / state["expression"].sentences[0])
+    return partial_ratio(state["response"], state["expression"].sentences[0])
+
+
+def partial_ratio(text: str, minimum: int) -> float:
+    return min(1.0, len(_SENTENCE_END.findall(text)) / minimum)
 
 
 def writeback(state: AgentState, config: AgentConfig) -> AgentState:
