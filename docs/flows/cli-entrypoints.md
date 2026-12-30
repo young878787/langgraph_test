@@ -6,11 +6,15 @@
 
 ## H. 啟動與模式選擇
 
-啟動與選單同步。模式 3 將鍵盤輸入移到執行緒，常駐迴圈使用容量 32 的佇列，滿載等待。
+`--discord` 單獨使用，在初始化 CLI 日誌前分流到 Discord Gateway。僅已核對的本人私訊可進入有界佇列。普通文字走 `Session.say` 與 `graph.ainvoke`，只在送達後寫入獨立資料庫。
+
+其他模式啟動與選單同步。模式 3 將鍵盤輸入移到執行緒，常駐迴圈使用容量 32 的佇列，滿載等待。
 
 ```mermaid
 flowchart TD
-    Start["main.main"] --> Logs["logger.init_logs<br/>建立 logs/runtime/ 與 error.log、prompts.md"]
+    Start["main.main"] --> Mode{"單獨使用 --discord"}
+    Mode -- "是" --> Bot["⏭️ Discord，見 O"]
+    Mode -- "否，且未指定 --discord" --> Logs["logger.init_logs<br/>建立 logs/runtime/ 與 error.log、prompts.md"]
     Logs --> Key{"providers.validate_backend 通過"}
     Key -- "否：後端未知、必填設定空白" --> Stop["❌ 印出缺少的設定並結束"]
     Key -- "是" --> Arg{"sys.argv 含 --continuous"}
@@ -84,3 +88,32 @@ flowchart TD
 完整回覆後登記原話，第一次短沉默的預備時或累積 15 輪時才整理。背景模型有 10 秒時限且不重試，失敗或道別後這段沉默不再主動開口。取消時會中止該背景工作持有的 vLLM 直連 socket。DNS 查詢、建連中或走代理時可能仍需等執行緒結束，遲到的結果不採用。生命事件只取用六欄消退後的表達，不寫入六欄。
 
 `data/life_state.json` 與 `data/tracks.json` 同為本機明文。追蹤最多 100 筆，`forget` 只刪除事項，原始聊天仍按 20 輪保留。日誌 `logs/runtime/life.log` 記錄主動決策原因。
+
+## O. Discord 私訊
+
+階段為 Gateway 事件迴圈、模型執行緒和 SQLite 寫入執行緒。登入和 DM 核對完成後才開始收件，重連沿用同一個 Session。
+
+```mermaid
+flowchart TD
+    Gateway[["Discord Gateway"]] --> Accept{"本人、核對過的 DM、有效文字且 ID 未重複"}
+    Accept -- "否" --> Ignore["⏭️ 忽略"]
+    Accept -- "是" --> Stop{"!stop"}
+    Stop -- "是" --> Revoke["撤回並喚醒 Loop"] --> Control["提交命令與授權"]
+    Stop -- "否" --> Space{"佇列有空位"}
+    Space -- "否" --> Busy["⚠️ 合併忙碌提示"]
+    Space -- "是" --> Queue[("Loop 佇列，上限 32")]
+    Queue --> Enabled{"已啟用的一般文字"}
+    Enabled -- "否" --> Control
+    Enabled -- "是" --> Receive["提交收件"] --> Graph["估算與生成"]
+    Timer["預備與到期確認"] -. "主動" .-> Save["送前提交"]
+    Graph --> Save --> Valid{"連線及工作仍有效"}
+    Valid -- "是" --> Send[["Create Message"]]
+    Valid -- "否" --> Fail["⚠️ 放棄未送部分"]
+    Send --> Check{"回執有效"}
+    Check -- "是" --> Receipt["逐段確認，只採平台原文"]
+    Check -- "否" --> Fail
+    Fail --> Commit[("結算與狀態提交")]
+    Receipt --> Commit
+```
+
+命令、忙碌提示也走共用送件器，無角色回寫。等待限流後重查，僅明確 429 允許重試一次。送達不明不重送。停機後不掃描 Discord 歷史。

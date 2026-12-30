@@ -26,10 +26,13 @@ class _Reply:
         self._emit = emit
         self.raw = self.text = ""
         self.pieces = self._used = 0
+        self.first = None
 
     def _show(self, text: str, end: int) -> None:
         """送出 text 裡還沒送過、到 end 為止的部分。"""
         if end > self._used:
+            if self.first is None:
+                self.first = time.monotonic()
             piece = to_taiwan(text[self._used : end])
             self._used = end
             if self._emit:
@@ -127,5 +130,6 @@ def generate_response(
         "llm_attempts": attempts,
         "temperature": expression.temperature,
         "streamed": reply.pieces > 1,
+        "ttfb_ms": None if reply.first is None else (reply.first - started) * 1000,
         "provider_history_count": len(messages) - 2,
     }

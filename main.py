@@ -6,7 +6,7 @@ import io
 import time
 from pathlib import Path
 
-if sys.stdout.encoding != 'utf-8':
+if sys.stdout and sys.stdout.encoding != 'utf-8':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 
 project_root = Path(__file__).parent
@@ -221,6 +221,11 @@ def chat(memory: bool):
 
 
 def main():
+    if "--discord" in sys.argv:
+        if sys.argv[1:] != ["--discord"]:
+            raise SystemExit("--discord 必須單獨使用")
+        from agent.discord_bot.gateway import run
+        return run()
     init_logs()
     runtime_log = logging.getLogger("agent.runtime")
     handler = None

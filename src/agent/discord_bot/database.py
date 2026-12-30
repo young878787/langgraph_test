@@ -16,7 +16,7 @@ from agent.runtime.store import parse_life, parse_tracks
 
 SCHEMA = """
 CREATE TABLE profile (
-    id INTEGER PRIMARY KEY CHECK(id=1), binding TEXT NOT NULL, clean INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, revoked TEXT NOT NULL, binding TEXT NOT NULL, clean INTEGER NOT NULL,
     consent TEXT NOT NULL CHECK(consent IN ('off','on','quiet')), snapshot TEXT NOT NULL
 );
 CREATE TABLE seen (message TEXT PRIMARY KEY, at REAL NOT NULL);
@@ -102,7 +102,7 @@ class Database:
         with db:
             if fresh:
                 db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
-                db.execute("INSERT INTO profile VALUES(1,?,1,'off',?)",
+                db.execute("INSERT INTO profile VALUES(1,0,'0',?,1,'off',?)",
                            (key, snapshot(state, life.Life(), [])))
             else:
                 db.execute("BEGIN IMMEDIATE")
@@ -115,6 +115,8 @@ class Database:
             state["affect"], state["affect_levels"] = parse_affect(data["affect"])
             rhythm, tracks = parse_life(data["life"]), parse_tracks(data)
             consent = row["consent"]
+            self.paused = bool(row["paused"])
+            self.revocation = int(row["revoked"])
             if not row["clean"] and consent == "on":
                 consent = "quiet"
             for unfinished in db.execute("SELECT * FROM turns WHERE outcome IS NULL").fetchall():
@@ -204,11 +206,13 @@ class Database:
                         (cutoff,))
         self.db.execute("DELETE FROM seen WHERE at<? AND message NOT IN (SELECT message FROM turns WHERE visible AND message IS NOT NULL)", (cutoff,))
 
-    def commit(self, saved, consent, now, *, command=None, reset=False, organized=False,
+    def commit(self, saved, consent, now, *, command=None, reset=False, organized=False, paused=False, revoked=None,
                turn=None, last=None, generation=None, delivery=None, outcome=None, limit=20):
         with self.db as db:
             if command:
                 db.execute("INSERT INTO seen VALUES(?,?)", command)
+            if revoked is not None:
+                db.execute("UPDATE profile SET revoked=?", (str(revoked),))
             if reset:
                 db.execute("UPDATE turns SET visible=0,pending=0 WHERE visible")
             if organized:
@@ -223,7 +227,7 @@ class Database:
                 if changed.rowcount != 1:
                     raise ValueError("duplicate settlement")
                 self._trim(limit)
-            db.execute("UPDATE profile SET snapshot=?,consent=?", (saved, consent))
+            db.execute("UPDATE profile SET snapshot=?,consent=?,paused=?", (saved, consent, paused))
             self._expire(now)
 
 

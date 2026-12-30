@@ -238,7 +238,10 @@ class Session:
         self.last_line = ""
         self.events.clear()
         self.decisions.clear()
-        self.event("dialogue.user_returned")
+        if self.send_line is None:
+            self.event("dialogue.user_returned")
+        else:
+            self.dialogue = dialogue.Dialogue(connected=self.dialogue.connected)
         self.refresh()
         self.output("🔄 對話與情緒都已清除，追蹤與作息已重設。")
 
