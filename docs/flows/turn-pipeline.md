@@ -15,7 +15,8 @@ B～E（judge、emotion、stance、tone）已於 2026-12-27 隨舊情緒系統�
 flowchart TD
     Input["呼叫端寫入 state[user_input]"] --> Appraise["nodes.appraise.appraise<br/>節點 appraise，見 N"]
     Appraise --> Respond["response.generate_response<br/>節點 respond，見 F；文字產生時呼叫 build_graph 的 emit"]
-    Respond --> Writeback["writeback.writeback<br/>節點 writeback，見 G"]
+    Respond -->|非同步平台| Delivery["delivery 核對平台回執，只留已確認前綴"] --> Writeback
+    Respond -->|CLI| Writeback["writeback.writeback<br/>節點 writeback，見 G"]
     Writeback --> Done["✅ 回傳完整 state"]
 ```
 

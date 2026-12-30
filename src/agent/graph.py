@@ -14,7 +14,8 @@ from agent.state import AgentState
 
 
 def build_graph(config: AgentConfig | None = None, emit: Callable[[str], None] | None = None,
-                appraiser: Appraiser | None = None, clock: Callable[[], float] = time.time, provider=None):
+                appraiser: Appraiser | None = None, clock: Callable[[], float] = time.time, provider=None,
+                *, deliver=None):
     """emit：每段要給使用者看的文字產生時呼叫，在寫入歷史之前；None 表示不需要即時顯示。
 
     clock 是情緒消退用的真實時間（秒），要能跨重啟比較，所以不用 monotonic。
@@ -29,7 +30,17 @@ def build_graph(config: AgentConfig | None = None, emit: Callable[[str], None] |
 
     graph.set_entry_point("appraise")
     graph.add_edge("appraise", "respond")
-    graph.add_edge("respond", "writeback")
+    if deliver is None:
+        graph.add_edge("respond", "writeback")
+    else:
+        async def delivery(state):
+            text, complete = await deliver(state)
+            outcome = state["response_outcome"] if complete else "partial"
+            return {"response": text, "response_outcome": outcome if text else "failed"}
+
+        graph.add_node("delivery", delivery)
+        graph.add_edge("respond", "delivery")
+        graph.add_edge("delivery", "writeback")
     graph.add_edge("writeback", END)
 
     return graph.compile()

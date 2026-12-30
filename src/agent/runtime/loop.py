@@ -45,19 +45,35 @@ class Loop:
         self.unread = 0
 
     async def submit(self, text):
+        await self.queue.put(text)
         if text.lower() not in READ_ONLY:
             self.unread += 1
             if self.background and not self.background.done():
                 self.background.cancel()
                 log.info("對話優先，作廢背景工作")
-        await self.queue.put(text)
+
+    async def receive(self):
+        return await self.queue.get()
+
+    async def process(self, text):
+        if text.lower() not in READ_ONLY:
+            self.unread -= 1
+        try:
+            if text.lower() in ("quit", "exit"):
+                return False
+            await self.session.handle(text)
+        except Exception:
+            log.exception("處理對話失敗")
+        finally:
+            self.queue.task_done()
+        return True
 
     async def run(self):
         try:
             while True:
                 try:
                     async with asyncio.timeout(self.session.delay()):
-                        text = await self.queue.get()
+                        text = await self.receive()
                 except TimeoutError:
                     if self.unread:
                         continue
@@ -77,16 +93,8 @@ class Loop:
                     if not self.unread:
                         await self.session.deliver()
                     continue
-                if text.lower() not in READ_ONLY:
-                    self.unread -= 1
-                try:
-                    if text.lower() in ("quit", "exit"):
-                        return
-                    await self.session.handle(text)
-                except Exception:
-                    log.exception("處理對話失敗")
-                finally:
-                    self.queue.task_done()
+                if not await self.process(text):
+                    return
         finally:
             self.session.leave()
 
@@ -111,6 +119,8 @@ class Session:
         organizer=None,
         generate=generate_response,
         output=print,
+        restored=None,
+        send_line=None,
     ):
         self.config = config
         self.state = state
@@ -135,6 +145,11 @@ class Session:
         self.dirty_history = False
         self.writable = True
         self.target = None
+        self.send_line = send_line
+        self.discard()
+        if restored is not None:
+            self.life, self.tracks = restored
+            return
         self.life = life.Life()
         self.tracks = []
         for loader in (store.load_life, store.load_tracks):
@@ -147,13 +162,12 @@ class Session:
                 self.output(f"存檔讀取失敗：{exc}")
                 if isinstance(exc, OSError):
                     self.writable = False
-        self.discard()
         self.event("dialogue.user_returned")
         self.refresh()
 
-    def event(self, name, **data):
+    def event(self, name, *, at=None, **data):
         cause = self.events[-1].id if self.events else None
-        event = Event(name, self.clock(), self.turn, cause, data)
+        event = Event(name, self.clock() if at is None else at, self.turn, cause, data)
         self.events.append(event)
         if name in dialogue.NAMES:
             self.dialogue = dispatch(self.dialogue, event)
@@ -256,6 +270,13 @@ class Session:
             await asyncio.to_thread(clear_saved)
             self.reset()
             return
+        await self.say(text)
+
+    async def invoke(self, request, text):
+        return await asyncio.to_thread(self.reply, request, text, self.turn)
+
+    async def say(self, text, *, received=None):
+        """已確認為一般文字。這裡不解讀終端機指令。"""
         self.turn += 1
         self.discard("對方有新訊息")
         self.refresh()
@@ -290,7 +311,7 @@ class Session:
             "restriction": restriction,
         }
         try:
-            self.state = await asyncio.to_thread(self.reply, request, text, self.turn)
+            self.state = await self.invoke(request, text)
         except Exception:
             self.event("dialogue.reply_failed", text="", proactive=False)
             self.life = life.schedule(
@@ -301,6 +322,7 @@ class Session:
         ok = self.state["response_outcome"] == "ok"
         self.event(
             "dialogue.reply_delivered" if ok else "dialogue.reply_failed",
+            at=self.receipt_time(),
             text=self.state["response"],
             proactive=False,
         )
@@ -312,10 +334,17 @@ class Session:
             self.topic_turns += 1
             self.last_line = self.state["response"]
             self.mark(items, now, self.state["response"])
+            at = at if received is None else received
             self.state["conversation_history"][-2]["pending_at"] = at
             self.hook.register(at, text)
             self.batch = len(self.hook.pending) >= 15
             self.step = 0
+        await self.save_turn()
+
+    def receipt_time(self):
+        return None
+
+    async def save_turn(self):
         await asyncio.to_thread(self.save, self.state)
         self.dirty_history = False
         await asyncio.to_thread(self.persist)
@@ -504,30 +533,31 @@ class Session:
             result["response"], said, solo=not contact and self.step == 2
         )
 
-    def confirm(self):
-        """到期後的最後一關，中間不讓出事件迴圈。說出口時回傳（事件名稱, 台詞）。"""
+    def check_line(self):
+        """只發一次到期事件。等待送件時仍須重查 objection。"""
         name = self.target[0]
         reason, result, items = self.ready
         self.target = self.ready = None
         contact = name == "life.contact_due"
-        now = self.clock()
         self.event(name, **({} if contact else {"step": self.step + 1}))
         if items:
             self.event("life.track_due")
-        reason = reason or self.objection(contact, result, items, now)
-        if contact:
+        reason = reason or self.objection(contact, result, items, self.clock())
+        return name, result, items, reason
+
+    def finish_line(self, name, result, items, reason, text):
+        now = self.clock()
+        if name == "life.contact_due":
             self.life = life.schedule(
-                self.life, now, *self.hours, self.rng, sent=not reason
+                self.life, now, *self.hours, self.rng, sent=bool(text)
             )
         else:
             self.step += 1
-        if reason:
+        if not text:
             if result:
                 self.event("dialogue.reply_failed", text="", proactive=True)
             self.record(reason)
             return None
-        text = result["response"]
-        self.output(f"\n💬 露西亞: {text}")
         self.event("dialogue.reply_delivered", text=text, proactive=True)
         self.mark(items, now, text)
         self.last_line = text
@@ -538,8 +568,24 @@ class Session:
         self.dirty_history = True
         return name, text
 
+    def confirm(self):
+        """CLI 顯示與結算之間不讓出事件迴圈。"""
+        name, result, items, reason = self.check_line()
+        text = "" if reason else result["response"]
+        if text:
+            self.output(f"\n💬 露西亞: {text}")
+        return self.finish_line(name, result, items, reason, text)
+
     async def deliver(self):
-        due_now = self.ready and self.clock() >= self.target[1]
-        sent = self.confirm() if due_now else None
+        sent = None
+        if self.ready and self.clock() >= self.target[1]:
+            if self.send_line is None:
+                sent = self.confirm()
+            else:
+                name, result, items, reason = self.check_line()
+                text = ""
+                if not reason:
+                    text, reason = await self.send_line(name, result, items)
+                sent = self.finish_line(name, result, items, reason, text)
         await self.flush()
         return sent
