@@ -57,7 +57,7 @@ class Audit:
             if start != day or path.stat().st_size >= MAX_BYTES:
                 path.replace(path.with_name(f"{path.name}.{start}"))
         for file in path.parent.glob(path.name + ".[0-9]*"):
-            if file.suffix[1:].isdigit() and int(file.suffix[1:]) <= day - 7:
+            if file.name.removeprefix(path.name + ".").isdigit() and int(file.suffix[1:]) <= day - 7:
                 file.unlink()
         row["utc"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
         with path.open("a", encoding="utf8") as stream:

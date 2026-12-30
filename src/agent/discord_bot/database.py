@@ -204,7 +204,10 @@ class Database:
         cutoff = now - 30 * 86400
         self.db.execute("DELETE FROM turns WHERE at<? AND NOT visible AND NOT pending AND outcome IS NOT NULL",
                         (cutoff,))
-        self.db.execute("DELETE FROM seen WHERE at<? AND message NOT IN (SELECT message FROM turns WHERE visible AND message IS NOT NULL)", (cutoff,))
+        expired = self.db.execute("""DELETE FROM seen WHERE at<? AND message NOT IN
+            (SELECT message FROM turns WHERE visible AND message IS NOT NULL) RETURNING message""",
+            (cutoff,))
+        return [row[0] for row in expired]
 
     def commit(self, saved, consent, now, *, command=None, reset=False, organized=False, paused=False, revoked=None,
                turn=None, last=None, generation=None, delivery=None, outcome=None, limit=20):
@@ -228,12 +231,14 @@ class Database:
                     raise ValueError("duplicate settlement")
                 self._trim(limit)
             db.execute("UPDATE profile SET snapshot=?,consent=?,paused=?", (saved, consent, paused))
-            self._expire(now)
+            return self._expire(now)
 
 
 def erase(path, log):
     """寫入者、日誌都已關閉。僅刪除此服務管理的固定檔案。"""
     for suffix in ("-journal", "-wal", "-shm", ""):
         path.with_name(path.name + suffix).unlink(missing_ok=True)
-    for file in [log, *log.parent.glob(log.name + ".[0-9]*")]:
-        file.unlink(missing_ok=True)
+    log.unlink(missing_ok=True)
+    for file in log.parent.glob(log.name + ".[0-9]*"):
+        if file.name.removeprefix(log.name + ".").isdigit():
+            file.unlink(missing_ok=True)

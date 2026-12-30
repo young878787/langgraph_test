@@ -176,6 +176,13 @@ class Storage(unittest.TestCase):
             Path(str(self.path) + ext).touch()
         erase(self.path, log)
         self.assertEqual(list(self.root.iterdir()), [])
+        db = Database(self.path)
+        try:
+            state, rhythm, tracks, consent, seen, last = db.open(BINDING, CONFIG, NOW)
+            self.assertEqual((state["conversation_history"], tracks, consent, seen, last),
+                             ([], [], "off", {}, "none"))
+        finally:
+            db._close(True)
 
 
 if __name__ == "__main__":

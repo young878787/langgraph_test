@@ -49,14 +49,14 @@ class BotSession(Session):
         return super().upcoming(now) if self.allowed() else None
 
     async def prepare(self):
-        previous = self.hook.calls
+        previous, prepared = self.hook.calls, self.ready
         try:
             await super().prepare()
         finally:
             if self.hook.calls != previous:
                 self.audit("model", attempts=1, purpose="organize")
-        if self.ready and self.ready[1] and self.clock() < self.target[1]:
-            self.audit("model", attempts=self.ready[1].get("llm_attempts", 0), purpose="proactive")
+        if prepared is None and self.ready and self.ready[1]:
+            self.audit("model", attempts=self.ready[1].get("llm_attempts", 1), purpose="proactive")
 
     def check_line(self):
         self.audit("due", due_ms=(self.clock() - self.target[1])*1000)
@@ -64,9 +64,11 @@ class BotSession(Session):
 
     async def commit(self, **changes):
         started = time.monotonic()
-        await self.db.call(self.db.commit, snapshot(self.state, self.life, self.tracks),
+        expired = await self.db.call(self.db.commit, snapshot(self.state, self.life, self.tracks),
                            self.consent, self.clock(), paused=self.paused, organized=not self.hook.pending,
                            limit=self.config.max_history_turns, **changes)
+        for message in expired:
+            self.seen.pop(message, None)
         self.audit("commit", turn=changes.get("turn"), storage_ms=elapsed(started))
         self.dirty_history = False
 
@@ -170,7 +172,7 @@ class BotSession(Session):
             receipt, reason = await self.sender.send(page, nonce(), lambda: self.online, asyncio.Event())
             if not receipt:
                 self.check_error(reason)
-                if self.revoked:
+                if self.revoked or self.paused:
                     await self.commit()
                 return False
         return True

@@ -55,13 +55,13 @@ class Sender:
         self.bot, self.channel = str(bot), str(channel)
 
     async def wait(self, cancel):
-        delay = self.until - time.monotonic()
-        if delay > 0:
+        # Windows 計時器可能提早喚醒。每次喚醒都核對真正的冷卻截止時間。
+        while not cancel.is_set() and (delay := self.until - time.monotonic()) > 0:
             try:
-                async with asyncio.timeout(delay):
+                async with asyncio.timeout(delay + time.get_clock_info("monotonic").resolution):
                     await cancel.wait()
             except TimeoutError:
-                pass
+                continue
 
     @asynccontextmanager
     async def setup(self):

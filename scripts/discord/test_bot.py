@@ -16,7 +16,9 @@ from fixtures import ROOT, appraiser
 import discord
 import main
 
+from agent import logger
 from agent.config import AgentConfig
+from agent.llm.providers import ProviderError
 from agent.discord_bot.database import Database, Receipt
 from agent.discord_bot.gateway import Gateway, exclusive, settings
 from agent.discord_bot.inbox import Inbox, PRIVACY
@@ -108,6 +110,80 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.push(2, "!start")
         await self.drain()
         self.assertTrue(self.s.allowed())
+
+    async def test_no_early_grant_or_queued_replay(self):
+        self.push(1, "private-marker")
+        self.push(2, "!start")
+        self.push(2, "!start")
+        self.assertEqual(self.loop.queue.qsize(), 2)
+        await self.drain()
+        self.assertEqual(self.s.consent, "off")
+        self.push(3, "!start")
+        await self.drain()
+        self.assertTrue(self.s.allowed())
+
+    async def test_paused_contact_survives_restart(self):
+        await self.start()
+        self.sender.codes = ["unknown"]
+        self.push(3, "嗨")
+        await self.drain()
+        await self.db.close(True)
+        await self.open()
+        self.assertFalse(self.s.allowed())
+        self.push(4, "回來了")
+        await self.drain()
+        self.assertTrue(self.s.allowed())
+
+    async def test_proactive_reason_and_asked_once_after_restart(self):
+        await self.start()
+        self.s.tracks = [dict(what="追蹤",status="open",quote="好",said_at=START-5,
+                              ask_after=START-1,asked_at=None)]
+        self.s.life = replace(self.s.life, contact=self.now)
+        await self.s.prepare()
+        await self.s.deliver()
+        self.assertEqual(self.s.tracks[0]["asked_at"],START)
+        self.assertEqual(sum(m.get("purpose") == "proactive" for _, m in self.metrics), 1)
+        for _ in range(2):
+            await self.db.close(True)
+            await self.open()
+            self.assertEqual(self.s.tracks[0]["asked_at"],START)
+            self.assertEqual(self.s.life.unanswered,1)
+            self.assertEqual(self.s.state["conversation_history"][-1]["content"],"今天好嗎？")
+
+    async def test_offline_replay_does_not_authorize_an_older_start(self):
+        await self.start()
+        self.push(5,"!stop")
+        await self.drain()
+        await self.db.close(True)
+        await self.open()
+        self.push(4,"!start")
+        await self.drain()
+        self.assertFalse(self.s.allowed())
+
+    async def test_failed_model_is_private_and_next_turn_runs(self):
+        await self.start()
+        error = Path(self.tmp) / "error.log"
+        self.enterContext(patch.object(logger, "ERROR_LOG",error))
+        sink = logger.error_sink.set(lambda kind: self.s.audit("error", error=kind))
+        stream = self.provider.stream
+        try:
+            self.provider.stream = Mock(side_effect=ProviderError("private-marker fake-key fake-token"))
+            self.push(3,"private-marker")
+            await self.drain()
+        finally:
+            logger.error_sink.reset(sink)
+            self.provider.stream = stream
+        self.assertFalse(error.exists())
+        self.assertEqual(self.s.outcome,"failed")
+        self.assertFalse(self.s.state["conversation_history"])
+        self.assertTrue(self.s.state["affect"].can_vent)
+        self.assertTrue(any(e == "error" for e, _ in self.metrics))
+        self.assertNotRegex(str(self.sender.sent), "fake-key|fake-token|private-marker")
+        self.assertIn(b"private-marker", self.path.read_bytes())
+        self.assertNotIn(b"fake-token", self.path.read_bytes())
+        self.push(4,"第二輪")
+        await self.drain()
+        self.assertEqual(self.s.outcome,"ok")
 
     async def test_filters_and_consent(self):
         for i, kw in enumerate([dict(author=12),dict(author=22),dict(bot=True),dict(webhook_id=42),

@@ -117,6 +117,15 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await bind(client, self.client, "fake-token", 11)
 
+    async def test_early_timer_wakeup_rechecks_deadline(self):
+        clock = SimpleNamespace(monotonic=Mock(side_effect=[1.0, 1.999, 2.0]),
+                                get_clock_info=time.get_clock_info)
+        cancel = Mock(is_set=Mock(return_value=False), wait=AsyncMock(side_effect=TimeoutError))
+        with patch.object(sender, "time", clock):
+            self.client.until = 2
+            await self.client.wait(cancel)
+        self.assertEqual(cancel.wait.await_count, 2)
+
     async def test_cooldown_from_remaining(self):
         self.actions = [web.json_response({}, status=400, headers={
             "X-RateLimit-Remaining":"0", "X-RateLimit-Reset-After":"30"})]

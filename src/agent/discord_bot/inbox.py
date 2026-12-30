@@ -45,7 +45,7 @@ class Inbox(Loop):
         self.revocation = session.db.revocation
         self.busy = self.closing = self.erase = self.lost = False
         self.prompt = None
-        self.informed = session.consent != "off"
+        self.informed_at = 0 if session.consent != "off" else float("inf")
         self.invalid = False
 
     def invalidate(self):
@@ -163,7 +163,7 @@ class Inbox(Loop):
             if s.consent == "on":
                 s.consent = "quiet"
             reply = "已停止主動聯絡。"
-        elif cmd == "!privacy" or (s.consent == "off" and not self.informed):
+        elif cmd == "!privacy" or (s.consent == "off" and item.start < self.informed_at):
             reply = PRIVACY
         elif cmd == "!start":
             if int(item.id) <= self.revocation:
@@ -217,10 +217,12 @@ class Inbox(Loop):
             reply = "未知指令，請用 !privacy 查看說明。"
         await s.commit(command=(item.id, item.at), reset=reset,
                        revoked=item.id if cmd == "!stop" else None)
-        if cmd == "!start" and int(item.id) > self.revocation and s.consent == "on":
+        if cmd == "!start" and s.consent == "on":
+            if int(item.id) <= self.revocation:
+                return
             s.revoked = False
         if await s.notice(reply):
             if reply == PRIVACY:
-                self.informed = True
+                self.informed_at = min(self.informed_at, time.monotonic())
             elif cmd in ("!reset", "!erase"):
                 self.prompt = cmd, time.monotonic()
