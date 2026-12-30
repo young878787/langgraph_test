@@ -26,6 +26,7 @@ class BotSession(Session):
         self.cancel = asyncio.Event()
         self.revoked = False
         self.settlement = {}
+        self.clear_pending = False
         super().__init__(config, state, None, None, None, restored=(rhythm, tracks),
                          send_line=self.proactive, output=lambda _: None, **options)
         self.graph = build_graph(config, appraiser=appraiser, clock=self.clock, provider=provider,
@@ -54,6 +55,9 @@ class BotSession(Session):
             await super().prepare()
         finally:
             if self.hook.calls != previous:
+                # 整理完成後，生成仍可被新文字取消。下一筆交易須先清掉舊批次。
+                if not self.hook.pending:
+                    self.clear_pending = True
                 self.audit("model", attempts=1, purpose="organize")
         if prepared is None and self.ready and self.ready[1]:
             self.audit("model", attempts=self.ready[1].get("llm_attempts", 1), purpose="proactive")
@@ -65,8 +69,9 @@ class BotSession(Session):
     async def commit(self, **changes):
         started = time.monotonic()
         expired = await self.db.call(self.db.commit, snapshot(self.state, self.life, self.tracks),
-                           self.consent, self.clock(), paused=self.paused, organized=not self.hook.pending,
+                           self.consent, self.clock(), paused=self.paused, organized=self.clear_pending,
                            limit=self.config.max_history_turns, **changes)
+        self.clear_pending = False
         for message in expired:
             self.seen.pop(message, None)
         self.audit("commit", turn=changes.get("turn"), storage_ms=elapsed(started))

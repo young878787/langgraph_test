@@ -412,6 +412,31 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.s.life.unanswered,0)
         self.assertEqual(self.s.decisions[-1][1],"追蹤事項已不能問")
 
+    async def test_cancel_generation_after_organizing_then_restart(self):
+        await self.start()
+        self.push(3, "已整理的原話")
+        await self.drain()
+        self.now += 37
+        started = asyncio.Event()
+
+        async def generating(*args):
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch("agent.runtime.loop.run_background", generating):
+            task = asyncio.create_task(self.s.prepare())
+            self.loop.background = task
+            await asyncio.wait_for(started.wait(), 2)
+            self.push(4, "新的原話")
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.loop.background = None
+        await self.drain()
+        self.assertEqual(self.s.hook.pending, [(START,"新的原話")])
+        await self.db.close(True)
+        await self.open()
+        self.assertEqual(self.s.hook.pending, [(START,"新的原話")])
+
     async def test_new_text_during_preflight_and_read_only(self):
         await self.contact()
         self.push(3,"!hist")
