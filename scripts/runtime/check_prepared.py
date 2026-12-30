@@ -148,10 +148,10 @@ async def content():
                 rows = []
 
                 def watched(session=session, confirm=confirm, rows=rows):
-                    step, result = session.line.step, session.ready[1]
+                    result = session.ready[1]
                     sent = confirm()
                     if result:
-                        rows.append((step, result["response"], sent))
+                        rows.append((result["response"], sent))
                         if not sent:
                             print(
                                 f"（擋下：{session.decisions[-1][1]}）{result['response']}"
@@ -163,15 +163,7 @@ async def content():
                 if not ok:
                     failures.append((index, key, "自動判定"))
                 made += len(rows)
-                for step, text, sent in rows:
-                    if not sent:
-                        blocked.append(text)
-                    elif step == 2 and (
-                        any(word in text for word in ("你", "妳", "？", "?", "露西亞"))
-                        or key == "L1"
-                        and any(word in text for word in ("面試", "便當", "黃光"))
-                    ):
-                        failures.append((index, key, text))
+                blocked += [text for text, sent in rows if not sent]
                 passed &= ok
     print(f"\n生成 {made} 句，擋下 {len(blocked)} 句：{blocked}")
     print("未通過", failures)

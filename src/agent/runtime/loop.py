@@ -16,7 +16,7 @@ from agent.events.base import Event
 from agent.graph import new_state
 from agent.llm.transport import run_background
 from agent.nodes.response import generate_response
-from agent.tracking.organize import Ask, organize
+from agent.tracking.organize import Ask, organize, simple_plan
 from agent.tracking.tracks import due, memory, select
 
 from . import store
@@ -448,11 +448,14 @@ class Session:
 
     def topic_history(self):
         # 主動發話只用本段對話。使用者主動接話仍有完整的 20 輪原文。
-        if not self.line.turns:
-            return []
-        return history_store.recent(
-            self.state["conversation_history"], self.line.turns
-        )
+        history = self.state["conversation_history"]
+        if self.line.turns:
+            return history_store.recent(history, self.line.turns)
+        # 話題剛結案或封鎖：只留她之後自己說的，免得一直重說同一句。
+        start = len(history)
+        while start and "event" in history[start - 1]:
+            start -= 1
+        return history[start:]
 
     def material(self, name, items):
         """這次要說的方向，同時記下旁白要用的內容。"""
@@ -492,15 +495,14 @@ class Session:
         """送達後立刻編排，或在一段情境線用完後續編。結果核對後才採用。"""
         self.planning = True
         self.tried = self.turn
-        result = await self.hook.run(
-            Ask(
-                self.clock(),
-                list(self.hook.pending),
-                list(self.tracks),
-                self.line,
-                self.activity(),
-            )
+        ask = Ask(
+            self.clock(),
+            list(self.hook.pending),
+            list(self.tracks),
+            self.line,
+            self.activity(),
         )
+        result = await self.hook.run(ask)
         self.planning = False
         now = self.clock()
         if result is None:
@@ -510,11 +512,16 @@ class Session:
                 self.life = life.schedule(self.life, now, *self.hours, self.rng)
             return
         plan, tracks = result
-        if any(
-            t["status"] in ("blocked", "closed") and t not in self.tracks
+        ended = {
+            t["status"]
             for t in tracks
-        ):
+            if t["status"] in ("blocked", "closed") and t not in self.tracks
+        }
+        if ended:
             self.line = line.forget(self.line)
+        if "blocked" in ended:
+            # 模型會沿用還帶著那件事的舊情境，所以這次只說她手上的活動。
+            plan = simple_plan(ask, quiet=plan["quiet"], promises=plan["promises"])
         self.tracks = tracks
         self.line, reasons = line.adopt(self.line, plan, now, self.hours)
         for reason in reasons:

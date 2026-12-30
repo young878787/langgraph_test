@@ -1,17 +1,20 @@
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import interrupt, running
+from support import interrupt, running, spoken
 
 from agent import history_store
+from agent.events.line import Line
 from agent.runtime import store
 from agent.runtime.replay import Replay, START
 from agent.scenarios import CASES
 from agent.runtime.hooks import AfterReply
-from agent.tracking.tracks import memory, select, update
+from agent.tracking.organize import Ask, calendar, request, simple_plan
+from agent.tracking.tracks import due, memory, select, update
 
 
 class Tracks(unittest.IsolatedAsyncioTestCase):
@@ -116,6 +119,73 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
             lines,
         )
         self.assertEqual(same[0], tracks[0])
+
+    def test_dates_are_given_not_guessed(self):
+        """模型常把「明天」算成今天，所以日期由程式給；跨月也要對。"""
+        dates = calendar(datetime(2026, 12, 30, 21).timestamp())
+        self.assertEqual(dates[1:3], ["明天2026-12-31星期四", "後天2027-01-01星期五"])
+        self.assertEqual((len(dates), dates[-1]), (8, "2027-01-06星期三"))
+
+    def test_never_asks_before_it_was_said(self):
+        at = datetime(2026, 12, 23, 21).timestamp()
+        for ask_after, kept in (("2026-12-23T14:00", False), ("2026-12-24T14:00", True)):
+            with self.subTest(ask_after=ask_after):
+                item = dict(what="面試", quote="明天面試", status="open", ask_after=ask_after)
+                (track,) = update([], [item], [(at, "明天面試")])
+                self.assertEqual(track["ask_after"] is not None, kept)
+                self.assertEqual(due(track, at + 86400), kept)
+
+    def test_detail_keeps_the_sentence_with_the_time(self):
+        at = datetime(2026, 12, 23, 21).timestamp()
+        first, detail, moved = "我明天下午兩點要去面試", "是遊戲企劃的缺", "改到後天了"
+        lines = [(at, first), (at + 25, detail), (at + 50, moved)]
+        item = dict(what="面試", quote=first, status="open", ask_after="2026-12-24T14:00")
+        tracks = update([], [item], lines)
+        tracks = update(tracks, [dict(item, id=1, what="遊戲企劃面試", quote=detail)], lines)
+        self.assertEqual(
+            [(t["what"], t["quote"], t["said_at"]) for t in tracks],
+            [("遊戲企劃面試", first, at)],
+        )
+        later = dict(item, id=1, quote=moved, ask_after="2026-12-25T14:00")
+        (track,) = update(tracks, [later], lines)
+        self.assertEqual((track["quote"], track["said_at"]), (moved, at + 50))
+
+    def test_no_new_words_no_tracks_in_request(self):
+        track = dict(what="看電影", quote="別問", said_at=1, ask_after=None, status="blocked", asked_at=None)
+        for lines, shown in (([(1, "嗨")], True), ([], False)):
+            with self.subTest(lines=lines):
+                body = request(Ask(START, lines, [track], Line(), "看書"))[1]["content"]
+                self.assertEqual("看電影" in body, shown)
+
+    async def test_blocked_topic_never_reaches_the_line(self):
+        """模型沿用帶著那件事的舊情境時，情境與方向都不採用。"""
+        with running() as run:
+
+            def organizer(ask):
+                changes = [dict(what="看電影", quote=t, status="blocked") for _, t in ask.lines if "別再問" in t]
+                plan = simple_plan(ask)
+                plan["thread"] = "對方要看電影"
+                plan["beats"] = [dict(after=45, do="問看哪部電影")] * 3
+                return plan, update(ask.tracks, changes, ask.lines)
+
+            run.session.hook.organize = organizer
+            await run.session.handle("週六要看電影")
+            await run.session.prepare()
+            self.assertIn("電影", run.session.line.thread)
+            await run.session.handle("這件事別再問了")
+            await run.session.prepare()
+            state = run.session.line
+            self.assertEqual(run.session.tracks[0]["status"], "blocked")
+            self.assertTrue(state.thread and state.beats)
+            self.assertNotIn("電影", state.thread + "".join(b.do + b.note for b in state.beats))
+            # 之後的主動台詞看得到自己剛說過的，看不到封鎖前的對話。
+            await run.until(run.now + 200)
+            self.assertGreater(len(run.lines), 1)
+            sent = [m["content"] for m in spoken(run)]
+            seen = "".join(m["content"] for m in run.lines[-1][1][1:-1])
+            self.assertIn(sent[len(run.lines) - 2], seen)
+            self.assertNotIn("電影", seen)
+            self.assertNotIn("別再問", seen)
 
     def test_changes(self):
         lines = [(1, "明天面試"), (2, "改後天"), (3, "別問"), (4, "結束了")]

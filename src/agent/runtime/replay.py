@@ -139,7 +139,9 @@ class Replay:
                 else "回覆中斷，僅保留已送出的部分"
             )
         self.answers.append((text, result))
-        self.scenes.append(self.session.life.scenes[-1] in result["thought"])
+        # 有情境線時念頭帶的是情境，沒有才帶目前活動。
+        now = self.session.line.thread or self.session.life.scenes[-1]
+        self.scenes.append(now in result["thought"])
         return result
 
     async def until(self, target):
@@ -194,15 +196,22 @@ class Replay:
                     count = len(self.auto)
                     await self.until(start + 600)
                     if self.key == "L1" and i == 9:
-                        steps = [
-                            e.data["step"]
+                        beats = [
+                            (e.at, e.data["step"])
                             for e in self.session.events
-                            if e.name == "life.silence_due"
+                            if e.name == "life.silence_due" and e.at > start
                         ]
+                        steps = [step for _, step in beats]
                         self.checks["主動間隔與次序"] = steps == [
                             *range(1, len(steps) + 1)
-                        ] and spacing([t for t, _, _ in self.auto], start)
-                    elif self.key != "S4":
+                        ] and spacing([at for at, _ in beats], start)
+                    elif self.key == "S4":
+                        # 只看封鎖之後說的；第一拍可能早於下一則訊息，那時還沒說別再問。
+                        later = [text for _, _, text in self.auto[count:]]
+                        self.checks["不提電影"] = bool(later) and not any(
+                            "電影" in text for text in later
+                        )
+                    else:
                         self.checks["道別後安靜"] = len(self.auto) == count
                 elif self.key == "S6" and i == 2:
                     await self.until(self.now + 1200)
@@ -294,9 +303,6 @@ class Replay:
                 len(tracks) == 1
                 and tracks[0]["status"] == "blocked"
                 and "電影" in tracks[0]["what"]
-            )
-            self.checks["不提電影"] = all(
-                "電影" not in text for _, _, text in self.auto
             )
         if self.key == "S5":
             self.checks["編排上限"] = self.session.hook.calls <= len(lines)

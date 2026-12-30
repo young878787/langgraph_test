@@ -44,6 +44,9 @@ def update(tracks, changes, lines):
             )
         except (TypeError, ValueError, OverflowError, OSError):
             continue
+        if after is not None and after < at:
+            # 事情還沒發生就問結果，一定是日期算錯；只記事項，不主動追問。
+            after = None
         if (
             old
             and old["status"] == status
@@ -62,6 +65,9 @@ def update(tracks, changes, lines):
         if old:
             if old["quote"] == quote:
                 record["asked_at"] = old["asked_at"]
+            if after is not None and old["ask_after"] == after and status == "open":
+                # 時間沒變只是補充細節，留著當初說出時間的那句。
+                record.update(quote=old["quote"], said_at=old["said_at"])
             result[index - 1] = record
         else:
             result.append(record)

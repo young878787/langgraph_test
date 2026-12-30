@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import unittest
 import tempfile
 from dataclasses import replace
@@ -90,6 +91,35 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(loop.background)
                 self.assertEqual(loop.unread, 0)
                 self.assertEqual(asyncio.all_tasks(), {asyncio.current_task()})
+
+    async def test_stuck_planning_never_delays_a_reply(self):
+        """V4：編排一直不回時照樣立刻回覆，每則訊息只呼叫一次聊天，也不會顯示編排內容。"""
+        events, stuck, release = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+        with running() as run:
+            organize = run.session.hook.organize
+
+            def hang(ask):
+                events.call_soon_threadsafe(stuck.set)
+                release.wait(10)
+                return organize(ask)
+
+            run.session.hook.organize = hang
+            loop = Loop(run.session)
+            task = asyncio.create_task(loop.run())
+            try:
+                for count, text in enumerate(("嗨", "在嗎", "我回來了"), 1):
+                    stuck.clear()
+                    await loop.submit(text)
+                    await asyncio.wait_for(loop.queue.join(), 2)
+                    self.assertEqual(len(run.answers), count)
+                    await asyncio.wait_for(stuck.wait(), 2)
+                self.assertFalse(release.is_set())
+                self.assertEqual(run.provider.index, 3)
+                self.assertNotIn("beats", "".join(run.printed))
+            finally:
+                await loop.submit("quit")
+                await asyncio.wait_for(task, 2)
+                release.set()
 
     async def test_read_only_commands_keep_line(self):
         for stage in ("generating", "ready", "due"):

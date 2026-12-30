@@ -208,6 +208,15 @@ class Rules(unittest.TestCase):
             state, _ = line.fail(replace(state, planned=False), "看書")
         self.assertEqual(len(state.promises), 1)
 
+    def test_beat_right_after_promise_is_dropped(self):
+        promise = line.Promise("叫醒", QUOTE, START, START + 600)
+        for after, left in ((60, 1), (61, 2)):
+            with self.subTest(after=after):
+                beats = (line.Beat(after, "一"), line.Beat(75, "二"))
+                state = Line(since=START, planned=True, beats=beats, promises=(promise,))
+                state = line.take(state, "life.promise_due", START + 600)
+                self.assertEqual((len(state.beats), state.step), (left, 2 - left))
+
     def test_beat_past_bedtime_ends_the_line(self):
         night = datetime(2026, 12, 23, 22, 50).timestamp()
         for after, kept in ((599, True), (601, False)):
@@ -371,9 +380,9 @@ class Behaviour(unittest.IsolatedAsyncioTestCase):
                 [(at - START, name) for at, name, _ in run.auto],
                 [
                     (600, "life.promise_due"),
-                    (645, "life.silence_due"),
-                    (720, "life.silence_due"),
-                    (900, "life.silence_due"),
+                    # 離承諾 60 秒內的那一拍取消。
+                    (675, "life.silence_due"),
+                    (855, "life.silence_due"),
                 ],
             )
             shown = [t for t in run.printed if "💬" in t]

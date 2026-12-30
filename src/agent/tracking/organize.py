@@ -4,7 +4,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from agent.events import line
 from agent.llm.output_parser import to_taiwan
@@ -19,9 +19,9 @@ quiet 看對方最後一句：道別（晚安、我先睡了）或叫露西亞�
 只記值得日後追蹤的具體約定、面試、就診或計畫，不記閒聊、偏好、情緒或道別。無異動用空陣列。既有事項僅在本批明確改期、補充新事實、結案或禁止再問時輸出。回想、詢問記不記得、重複確認、晚安或未提及，均不構成異動，絕不可把問題當作進展。例：既有面試，對方問「你還記得我明天要幹嘛嗎」→ changes 是空陣列。
 同一事件合併為一筆最新結果。新事項 id=0，更新用既有 id。改期保留 open，已完成 closed，要求別再問 blocked（即使剛新增也要保留這筆）。暫時換話題仍保留 open。
 what 最多40字。quote 必須逐字複製一整句對方原話，含標點；新增優先用第一次提到時間和事項的完整句子，更新用新原話。
-ask_after 是可以問結果的本地時間，依發言日期和星期推算，不早於預定時間，下午未指定時間用18:00，無法確定用 null。
+ask_after 是可以問結果的本地時間，日期從「日期對照」抄，「明天」就抄明天那一筆，不早於預定時間，下午未指定時間用18:00，無法確定用 null。
 ## 承諾（只看「台詞」，那是露西亞說的）
-只記露西亞自己說出口、有明確分鐘數或鐘點、到時她要回來開口的話，id=0。quote 逐字複製台詞裡的那一整句，含標點。what 寫時間到了露西亞要對對方做什麼，例如「叫對方起來」「問對方寫完沒」，不要寫等待時的狀態。minutes 是從那句台詞送出起算幾分鐘，at 用 null。她說的是鐘點（例如四點十分）時不用換算，at 填 24 小時制的「16:10」，minutes 用 null。
+只記露西亞自己說出口、有明確分鐘數或鐘點、到時她要回來開口的話，id=0。quote 逐字複製台詞裡的那一整句，含標點。what 寫那段時間結束後露西亞要做什麼，不是那段時間裡做的事。例如「你先瞇二十分鐘」結束後是「叫對方醒來」，「一小時後我來看你寫的」是「看對方寫得怎樣」。minutes 是從那句台詞送出起算幾分鐘，at 用 null。她說的是鐘點（例如四點十分）時不用換算，at 填 24 小時制的「16:10」，minutes 用 null。
 「等等」「晚點」「看完再說」沒有明確時間，不算。提到過去的時間（你十分鐘前說過）不算。只有對方說過的時間不算。沒有就用空陣列。
 「既有承諾」只在對方明確說不用了，或事情已經提早做完時才輸出，用既有 id，status 分別是 cancelled、done。對方只回「好」、道別、換話題或沒提到，都不輸出。
 note 是到時顯示的旁白，寫法同下。
@@ -54,6 +54,16 @@ def stamp(at):
     ]
 
 
+def calendar(at):
+    """今天起八天的日期，模型照抄，不必自己推算明天是幾號。"""
+    today = datetime.fromtimestamp(at).date()
+    names = ("今天", "明天", "後天", *[""] * 5)
+    return [
+        f"{name}{day.isoformat()}星期{'一二三四五六日'[day.weekday()]}"
+        for name, day in zip(names, (today + timedelta(i) for i in range(8)), strict=True)
+    ]
+
+
 def request(ask):
     def local(at):
         return datetime.fromtimestamp(at).isoformat(timespec="minutes") if at else None
@@ -69,7 +79,9 @@ def request(ask):
     ]
     body = {
         "現在": stamp(ask.now),
-        "既有": known,
+        "日期對照": calendar(ask.lines[-1][0] if ask.lines else ask.now),
+        # 沒有新原話就不會有異動，不給既有事項，免得封鎖的事又被寫進情境。
+        "既有": known if ask.lines else [],
         "既有承諾": promises,
         "原話": [[*stamp(at), text] for at, text in ask.lines],
         "台詞": [[*stamp(s.at), s.text] for s in state.said],

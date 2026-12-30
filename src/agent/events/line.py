@@ -16,6 +16,8 @@ PROMISE_MINUTES = 180
 LATE = 15 * 60
 # 超過到期時刻這麼久才輪到的拍直接跳過，不補說。
 OVERDUE = 30
+# 承諾說完後這段時間內的下一拍取消，免得馬上又講同一件事。
+NEAR = 60
 # 續編連續失敗幾次就停。回覆後的第一次編排只多試一次。
 FAILURES = 3
 
@@ -287,7 +289,14 @@ def take(state, name, now):
     """送件前先記下這次開口，之後不論是否送達都不會再說同一筆。"""
     since = now if state.since is not None else None
     if name == "life.promise_due":
-        return replace(state, since=since, promises=state.promises[1:])
+        near = bool(state.beats) and state.beats[0].after <= NEAR
+        return replace(
+            state,
+            since=since,
+            step=state.step + near,
+            beats=state.beats[near:],
+            promises=state.promises[1:],
+        )
     if name == "life.silence_due":
         return replace(state, since=since, step=state.step + 1, beats=state.beats[1:])
     return state

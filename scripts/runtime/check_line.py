@@ -111,6 +111,9 @@ async def reply():
             arrange(STAGES[(i + 1) % len(STAGES)])
             reached.clear()
             seconds = await live.say(LINES[i % len(LINES)])
+            if seconds == float("inf"):
+                # 沒有回覆就不會編排，下一次會一直等不到背景工作。
+                raise RuntimeError(f"第 {i + 1} 次沒有取得回覆，這輪量測作廢")
             if running == (stage != "無背景"):
                 firsts[stage].append(seconds)
         await live.loop.submit("quit")
