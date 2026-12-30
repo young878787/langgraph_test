@@ -16,7 +16,7 @@ from agent import logger
 from agent.affect.engine import advance, overflow, vent
 from agent.config import AgentConfig
 from agent.discord_bot.audit import Audit
-from agent.discord_bot.database import Database, Receipt, erase, snapshot
+from agent.discord_bot.database import Database, Receipt, snapshot
 from agent.discord_bot.session import BotSession
 from agent.events import line
 from agent.nodes.appraise import appraise
@@ -47,7 +47,7 @@ def crash(path, stop):
         lambda turn: db.receipt(turn, 0, Receipt("2", "好。", NOW)),
         lambda turn: db.before(turn, "reply", NOW, 1, "b", candidate),
         lambda turn: db.commit(snapshot({**candidate, "affect": vent(candidate["affect"], 1)}, life, tracks),
-                          "on", NOW, turn=turn, last=(1, Receipt("3", "嗯。", NOW)),
+                          NOW, turn=turn, last=(1, Receipt("3", "嗯。", NOW)),
                           generation="ok", delivery="ok", outcome="ok"),
     ):
         result = action(turn)
@@ -92,7 +92,7 @@ async def keep_promise(folder, stop="", first=False):
 
     session = BotSession(CONFIG, restored, db, FileSender(folder / "sent", stop), lambda *a, **k: None,
                          clock=lambda: now[0], appraiser=appraiser(), generate=generate)
-    session.online, session.consent = True, "on"
+    session.online = True
     session.event("dialogue.user_returned")
     session.refresh()
     if first:
@@ -104,7 +104,7 @@ async def keep_promise(folder, stop="", first=False):
     now[0] = NOW + 600
     await session.prepare()
     await session.deliver()
-    await db.close(True)
+    await db.close()
     return session
 
 
@@ -126,7 +126,7 @@ class Storage(unittest.TestCase):
                 for _ in range(2):
                     db = Database(path)
                     try:
-                        state, rhythm, tracks, consent, seen, outcome = db.open(BINDING, CONFIG, NOW + 43200)
+                        state, rhythm, tracks, seen, outcome = db.open(BINDING, CONFIG, NOW + 43200)
                         self.assertEqual(bool(seen), stop > 0)
                         history = state["conversation_history"]
                         self.assertEqual(len(history), 2 if stop >= 5 else 0)
@@ -141,13 +141,12 @@ class Storage(unittest.TestCase):
                                                                     estimate["expression"].sentences[0])
                             self.assertEqual(state["affect"], vent(estimate["affect"], ratio))
                             self.assertEqual(overflow(advance(state["affect"], NOW + 180)), 0)
-                        self.assertNotEqual(consent, "on")
                         current = state, rhythm, tracks, outcome
                         if previous:
                             self.assertEqual(previous, current)
                         previous = current
                     finally:
-                        db._close(False)
+                        db._close()
 
     def test_promise_at_most_once(self):
         """V6：計時中、寫台詞中、送件前、送件後未收到回執各中止一次再重開。"""
@@ -169,23 +168,23 @@ class Storage(unittest.TestCase):
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
         old = json.loads(snapshot(state, rhythm, tracks))
         del old["line"]
-        db.commit(json.dumps(old), "on", NOW)
-        db._close(True)
+        db.commit(json.dumps(old), NOW)
+        db._close()
         db.open(BINDING, CONFIG, NOW)
         self.assertEqual(db.line, line.Line())
-        db._close(True)
+        db._close()
 
     def test_reply_cut_off_drops_planned_beats(self):
         db = Database(self.path)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
         promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600)
         story = line.Line(since=NOW, beats=(line.Beat(45, "看書"),), promises=(promise,))
-        db.commit(snapshot(state, rhythm, tracks, story), "on", NOW)
+        db.commit(snapshot(state, rhythm, tracks, story), NOW)
         db.receive("1", NOW + 5, "嗨")
-        db._close(False)
+        db._close()
         db.open(BINDING, CONFIG, NOW + 10)
         self.assertEqual((db.line.since, db.line.beats, db.line.promises), (None, (), (promise,)))
-        db._close(True)
+        db._close()
 
     @property
     def initial(self):
@@ -200,21 +199,20 @@ class Storage(unittest.TestCase):
             turn = db.receive(str(i), NOW, f"本人{i}")
             db.before(turn, "reply", NOW, 0, str(i),
                       dict(state, expression=type("E", (), {"sentences": (1, 2)}), response_outcome="ok"))
-            db.commit(saved, "on", NOW, turn=turn, last=(0, Receipt(str(100+i), "嗯。", NOW)),
+            db.commit(saved, NOW, turn=turn, last=(0, Receipt(str(100+i), "嗯。", NOW)),
                       generation="ok", delivery="ok", outcome="ok")
         with self.assertRaises(sqlite3.IntegrityError):
             db.receive("1", NOW, "重複")
-        db._close(True)
+        db._close()
         with self.assertRaises(ValueError):
             db.open((11, 88, 33), CONFIG, NOW)
-        db._close(False)
-        state, *_, consent, seen, outcome = db.open(BINDING, CONFIG, NOW + 43200)
-        self.assertEqual(consent, "on")
+        db._close()
+        state, *_, seen, outcome = db.open(BINDING, CONFIG, NOW + 43200)
         self.assertEqual(len(state["conversation_history"]), 40)
         self.assertEqual(state["conversation_history"][0]["content"], "本人5")
         self.assertEqual(len(seen), 25)
         self.assertEqual(db.db.execute("SELECT count(*) FROM chat").fetchone()[0], 50)
-        db.commit(saved, "quiet", NOW + 31*86400)
+        db.commit(saved, NOW + 31*86400)
         self.assertEqual(db.db.execute("SELECT count(*) FROM chat").fetchone()[0], 40)
         block = sqlite3.connect(self.path)
         try:
@@ -223,12 +221,10 @@ class Storage(unittest.TestCase):
                 db.receive("locked", NOW, "失敗")
         finally:
             block.close()
-        db.commit(saved, "on", NOW, reset=True)
+        db.commit(saved, NOW, reset=True)
         self.assertFalse(db._history())
         self.assertEqual(db.db.execute("SELECT count(*) FROM chat").fetchone()[0], 40)
-        db._close(False)
-        self.assertEqual(db.open(BINDING, CONFIG, NOW)[3], "quiet")
-        db._close(True)
+        db._close()
 
     def test_unconfirmed_contact_and_exactly_one_settlement(self):
         db = Database(self.path)
@@ -237,18 +233,18 @@ class Storage(unittest.TestCase):
             turn = db.before(None, "life.contact_due", NOW, 0, str(sent), {"response_outcome":"ok"})
             if sent:
                 saved = snapshot(state, replace(rhythm, unanswered=1), tracks)
-                db.commit(saved, "on", NOW, turn=turn, last=(0, Receipt("100", "你好。", NOW)),
+                db.commit(saved, NOW, turn=turn, last=(0, Receipt("100", "你好。", NOW)),
                           generation="ok", delivery="ok", outcome="ok")
                 with self.assertRaises(ValueError):
-                    db.commit(saved, "on", NOW, turn=turn, outcome="ok")
+                    db.commit(saved, NOW, turn=turn, outcome="ok")
             for _ in range(2):
-                db._close(False)
+                db._close()
                 state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
                 self.assertEqual(rhythm.unanswered, int(sent))
                 self.assertEqual(len(state["conversation_history"]), int(sent))
-        db._close(True)
+        db._close()
 
-    def test_rotation_secrets_and_erasure(self):
+    def test_rotation_and_secrets(self):
         log = self.root / "discord.log"
         for day in (0, 1, 8):
             audit = Audit(log, lambda day=day: NOW + day*86400)
@@ -263,17 +259,6 @@ class Storage(unittest.TestCase):
             self.assertEqual(json.loads(log.read_text().splitlines()[0])["error"], "ValueError")
         self.assertEqual(list(self.root.iterdir()), [log])
         self.assertNotRegex(log.read_text(), "fake|private-marker")
-        for ext in ("", "-journal", "-wal", "-shm"):
-            Path(str(self.path) + ext).touch()
-        erase(self.path, log)
-        self.assertEqual(list(self.root.iterdir()), [])
-        db = Database(self.path)
-        try:
-            state, rhythm, tracks, consent, seen, last = db.open(BINDING, CONFIG, NOW)
-            self.assertEqual((state["conversation_history"], tracks, consent, seen, last),
-                             ([], [], "off", {}, "none"))
-        finally:
-            db._close(True)
 
 
 if __name__ == "__main__":

@@ -131,13 +131,6 @@ def replied(state, at, text):
     )
 
 
-def reopen(state, now):
-    """重新啟用主動功能時，本段對話還在就從現在重新編排。"""
-    if state.since is None or now - state.since >= 3 * 3600:
-        return close(state)
-    return replace(state, since=now, step=0, beats=(), failed=0)
-
-
 def pending(state):
     """下一次編排的時刻；還有拍沒說，或在等承諾時是 None。"""
     if state.since is None or state.beats or (state.planned and state.promises):

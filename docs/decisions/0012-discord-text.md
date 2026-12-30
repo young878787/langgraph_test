@@ -1,6 +1,6 @@
 # 0012 Discord 私訊以平台回執結算
 
-- 狀態：採用
+- 狀態：採用（第 1 條的撤回與後果中的重新啟用被 [0014](0014-discord-no-consent-gate.md) 修改）
 - 日期：2026-12-30
 - 來源：[計畫書](../plans/completed/2026-12-29-discord-text-server.md) §1、§5.2，離線測試與 [ADR 0011](0011-prepared-proactive-lines.md)
 
