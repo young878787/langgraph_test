@@ -19,6 +19,7 @@ ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-cont
 | [0009](0009-six-field-emotion-engine.md) | 六欄情緒引擎接入聊天 | 採用 | 情緒、聊天 | — | `test:scripts/affect/test_engine.py`、`test:scripts/affect/test_prompt.py` |
 | [0010](0010-dialogue-life.md) | 對話、生命週期與追蹤 | 採用 | 聊天、記憶 | — | `test:scripts/runtime/test_events.py` |
 | [0011](0011-prepared-proactive-lines.md) | 主動發話先備好台詞，到期確認後才送出 | 採用 | 生命週期、聊天 | — | `test:scripts/runtime/test_loop.py`、`test:scripts/runtime/test_silence.py` |
+| [0012](0012-discord-text.md) | Discord 私訊以平台回執結算 | 採用 | 聊天、保存 | — | `test:scripts/discord/` |
 
 ## 引用寫法
 

@@ -12,6 +12,18 @@
 ```mermaid
 flowchart TD
     Main["main.py"] --> Graph["graph"]
+    Main --> Gateway["discord_bot.gateway"]
+    Gateway --> Inbox["discord_bot.inbox"]
+    Gateway --> Session["discord_bot.session"]
+    Gateway --> Audit["discord_bot.audit"]
+    Gateway --> Database
+    Gateway --> Sender["discord_bot.sender"]
+    Session --> Graph
+    Session --> Runtime["runtime.loop"]
+    Inbox --> Runtime
+    Session --> Sender
+    Session --> Database["discord_bot.database"]
+    Sender --> Database
     Main --> Scenarios["scenarios"]
     Main --> HistoryStore["history_store"]
     Main --> AffectStore["affect_store"]
@@ -131,6 +143,7 @@ CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM
 
 | 腳本 | 形式 | 涵蓋 |
 |---|---|---|
+| `scripts/discord/test_*.py` | unittest | 本人 DM、SQLite 交易與復原、傳送取消、權限、生命週期、CLI 隔離 |
 | `scripts/test_memory_changes.py` | 自製 assert | 短期上下文（契約 C17）：原文連續、截斷、重啟、沒有摘要呼叫；檔頭有舊摘要案例的逐項對應 |
 | `scripts/chat/test_chat_failures.py` | unittest | 呼叫失敗、總時限、後端設定（假 HTTP、假時鐘） |
 | `scripts/chat/test_chat_modes.py` | unittest | 選單 2、3 的歷史、重啟、reset、實送文字、對話與情緒兩份存檔的異常、紀錄數值 |

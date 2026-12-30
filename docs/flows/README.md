@@ -4,7 +4,7 @@
 
 | 檔名 | 類別 | 內容 | 章節字母 |
 |---|---|---|---|
-| [turn-pipeline.md](turn-pipeline.md) | 流程檔 | 單輪 `graph.invoke`：appraise → respond → writeback，含六欄推論降級、串流、歷史回寫 | A、F、G、N（B–E 已移除，不重用） |
+| [turn-pipeline.md](turn-pipeline.md) | 流程檔 | 單輪同步及非同步圖，appraise → respond → 平台回執（Discord）→ writeback，含六欄推論降級、串流、歷史回寫 | A、F、G、N（B–E 已移除，不重用） |
 | [cli-entrypoints.md](cli-entrypoints.md) | 流程檔 | `main.py` 模式選擇、單輪顯示、對話存檔與 Discord | H–I、O |
 | [replay-pipeline.md](replay-pipeline.md) | 流程檔 | `scripts/replay_pipeline.py` 以正式的圖重播台詞 | J |
 | [ci-lint.md](ci-lint.md) | 流程檔 | GitHub Actions lint workflow | K |

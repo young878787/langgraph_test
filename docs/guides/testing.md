@@ -9,6 +9,8 @@
 - 改情緒參數、公式或詞卡時，跑 `scripts/affect/test_engine.py` 與 `test_prompt.py`，180 秒恢復上限與長劇本預期不得放寬；換情緒模型另跑 `test_appraisal.py`，並用 `scripts/affect/trace_script.py` 重看長劇本。
 - 真實 LLM 不進自動測試，用 [`scripts/replay_pipeline.py --with-response`](../flows/replay-pipeline.md) 執行：`--scenario long --repeat 2` 量首字延遲，`--scenario crisis` 列出危機語句的回覆供使用者逐則確認（契約 A1）。同時送出多個請求會讓每個變慢，量延遲時要單獨跑。
 
-## Discord 離線保存
+## Discord 離線驗證
 
 在根目錄跑 `.venv/Scripts/python.exe -B -X utf8 -m unittest discover -s scripts/discord`。測試以暫存庫逐筆中止收件、送前、分段回執與結算，重開兩次。檢查 20 輪可見範圍、30 天清理、帳號綁定和非正常關閉後的主動停用。日誌只接受運行指標，測試不得接觸正式 token 或 CLI 存檔。
+
+安裝 `requirements.txt` 後逐支執行 `scripts/discord/test_*.py`。Gateway 以 SDK 派發假訊息，送件以 loopback HTTP 核對回執、冷卻、取消和重試。本機六欄模型須就緒，外部生成使用替身。人工與實際常駐驗收見[私訊手冊](discord-text-server.md)。勿以假平台或本機六欄通過推定真實 LLM、Discord 或長期服務合格。

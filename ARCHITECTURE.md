@@ -9,7 +9,8 @@
 | 層 | 位置 | 職責 |
 |---|---|---|
 | 入口 | `main.py`、`scripts/replay_pipeline.py` | 選單、顯示、存檔、紀錄、重播 |
-| 圖 | `src/agent/graph.py`、`src/agent/nodes/` | `appraise → respond → writeback`，一輪 1 次回覆 LLM |
+| Discord 私訊 | `src/agent/discord_bot/` | 本人授權、Gateway、送件、SQLite 與日誌。見[手冊](docs/guides/discord-text-server.md)及 [ADR 0012](docs/decisions/0012-discord-text.md) |
+| 圖 | `src/agent/graph.py`、`src/agent/nodes/` | `appraise → respond → writeback`，Discord 在 respond 後加 delivery，兩路共用回寫 |
 | 情緒引擎 | `src/agent/affect/` | 六欄的累積、消退、破防、表達與提示詞；純計算 |
 | 本機感知 | `src/agent/perception/` | 六欄推論；語音辨識、判停、語音情緒（尚未接前端） |
 | LLM | `src/agent/llm/` | vLLM／Google／mock 串流與輸出整理 |

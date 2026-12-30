@@ -1,18 +1,19 @@
 # main.py 命令列入口
 
 類別：流程檔。入口是 `python main.py`，箭頭＝執行順序。
-`main.py` 是唯一的使用者入口；使用者每輪發言都落到 [turn-pipeline.md](turn-pipeline.md) 的圖（`graph.invoke`）。
+`main.py` 是唯一的使用者入口；使用者每輪發言都落到 [turn-pipeline.md](turn-pipeline.md) 的圖（CLI 用 `graph.invoke`，Discord 用 `graph.ainvoke`）。
 `main.py` 開頭會先把 `src/` 放進 `sys.path`，所以 `ruff.toml` 對它放寬 E402。
 
 ## H. 啟動與模式選擇
 
-`--discord` 單獨使用，在初始化 CLI 日誌前分流到 Discord Gateway。僅已核對的本人私訊可進入有界佇列。普通文字走 `Session.say` 與 `graph.ainvoke`，只在送達後寫入獨立資料庫。
+`--discord` 單獨使用，在初始化 CLI 日誌前分流到 Discord Gateway。僅已核對的本人私訊可進入有界佇列。普通文字走 `Session.say` 與 `graph.ainvoke`，先在獨立資料庫提交收件，只有平台確認的回覆能進入歷史。
 
 其他模式啟動與選單同步。模式 3 將鍵盤輸入移到執行緒，常駐迴圈使用容量 32 的佇列，滿載等待。
 
 ```mermaid
 flowchart TD
     Start["main.main"] --> Mode{"單獨使用 --discord"}
+    Mode -- "參數衝突" --> Invalid["❌ 拒絕啟動"]
     Mode -- "是" --> Bot["⏭️ Discord，見 O"]
     Mode -- "否，且未指定 --discord" --> Logs["logger.init_logs<br/>建立 logs/runtime/ 與 error.log、prompts.md"]
     Logs --> Key{"providers.validate_backend 通過"}
