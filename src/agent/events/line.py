@@ -3,6 +3,7 @@
 import math
 import re
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 from .life import next_hour, sleeping
 
@@ -20,11 +21,16 @@ FAILURES = 3
 
 _NUMBER = r"[\d一二兩三四五六七八九十半]+\s*個?半?"
 _TIME = re.compile(_NUMBER + r"(?:分鐘?|小時|鐘頭|點|刻)")
+_DURATION = re.compile(_NUMBER + r"(?:分鐘|小時|鐘頭)")
 _PAST = re.compile(_NUMBER + r"(?:分鐘?|小時|鐘頭)(?:以|之)?前")
 _NEW_TIME = re.compile(
     rf"{_NUMBER}(?:分鐘|小時|鐘頭)(?:以|之)?[後內]|(?:再|等(?!了))[^。！？!?，\n]{{0,3}}{_NUMBER}(?:分鐘|小時|鐘頭)"
 )
-_ASKS = re.compile(r"[?？]|(?:嗎|了沒|人呢)(?=\W|$)")
+# 她常省略問號，也算問。寧可多算一次，少問一句。
+_ASKS = re.compile(
+    r"[?？]|(?:嗎|了沒有?|人呢)(?=\W|$)|說來聽聽"
+    r"|[你妳][^。！\n]*(?:要不要|什麼|哪|沒(?=[，。]|$))"
+)
 _NOTE_WORDS = re.compile(
     r"[你妳]|對方|[「」『』\"“”]|[A-Za-z]{2,}|分鐘|小時|時間|計時|排程|系統|承諾"
 )
@@ -209,6 +215,9 @@ def _promise(item, state, promises, now, hours):
         return "承諾原話不符"
     if any(p.quote == quote for p in promises):
         return "承諾重複"
+    # 說的是鐘點時由這裡換算，不用 AI 自己算的分鐘數。
+    if isinstance(item.get("at"), str) and not _DURATION.search(quote):
+        minutes = _until(item["at"], source.at)
     if (
         not _number(minutes)
         or not 1 <= minutes <= PROMISE_MINUTES
@@ -315,6 +324,17 @@ def elapsed(seconds):
     if seconds < 3600:
         return f"{int(seconds // 60)} 分鐘後"
     return f"{int(seconds // 3600)} 小時後"
+
+
+def _until(clock, start):
+    """從 start 到下一個 HH:MM 有幾分鐘；格式不對是 None。"""
+    try:
+        time = datetime.strptime(clock.strip(), "%H:%M")
+    except ValueError:
+        return None
+    local = datetime.fromtimestamp(start)
+    seconds = local.replace(hour=time.hour, minute=time.minute, second=0, microsecond=0).timestamp() - start
+    return seconds % 86400 / 60
 
 
 def _text(value):

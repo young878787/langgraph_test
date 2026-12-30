@@ -40,6 +40,8 @@ class Reported(unittest.IsolatedAsyncioTestCase):
             await run.session.handle("今天有點累 想休息抱抱")
             await run.until(START + 660)
             self.assertEqual([m["at"] for m in spoken(run)][:1], [START + 600])
+            # 台詞模型要看得到她自己答應過什麼。
+            self.assertIn(QUOTE, run.lines[0][1][-1]["content"])
 
     async def test_g3_goes_on_after_three_lines(self):
         with running() as run:
@@ -109,6 +111,23 @@ class Rules(unittest.TestCase):
                     )
                     self.assertEqual(result.beats[0].after, after if kept else gap)
                     self.assertEqual("拍的時間不符" in reasons, not kept)
+
+    def test_promise_at_clock_time(self):
+        """說鐘點時由程式換算，不用 AI 算的分鐘數。"""
+        for quote, at, minutes, due in (
+            ("九點半我再回來找你。", "21:30", 27, 1800),
+            ("九點半我再回來找你。", "21:30", None, 1800),
+            ("九點半我再回來找你。", "九點半", None, None),
+            ("八點我再回來找你。", "20:00", None, None),
+            ("十分鐘後叫你。", "21:30", 10, 600),
+        ):
+            with self.subTest(quote=quote, at=at, minutes=minutes):
+                item = dict(id=0, what="找你", quote=quote, minutes=minutes, at=at)
+                state, reasons = line.adopt(
+                    line.replied(line.Line(), START, quote), plan(promises=[item]), START, HOURS
+                )
+                self.assertEqual([p.due - START for p in state.promises], [due] if due else [])
+                self.assertEqual("承諾時間不符" in reasons, due is None)
 
     def test_promise(self):
         state, reasons = self.promise()
@@ -189,6 +208,14 @@ class Rules(unittest.TestCase):
             state, _ = line.fail(replace(state, planned=False), "看書")
         self.assertEqual(len(state.promises), 1)
 
+    def test_beat_past_bedtime_ends_the_line(self):
+        night = datetime(2026, 12, 23, 22, 50).timestamp()
+        for after, kept in ((599, True), (601, False)):
+            with self.subTest(after=after):
+                state = Line(since=night, planned=True, beats=(line.Beat(after, "看書"),))
+                state, reasons = line.tidy(state, night + 1, HOURS, skip=True)
+                self.assertEqual((bool(state.beats), reasons), (kept, [] if kept else ["睡眠"]))
+
     def test_bad_items_are_skipped(self):
         bad = [None, 3, "x", [], {}, dict(id="1"), dict(id=0, quote=5)]
         state, reasons = line.adopt(
@@ -203,6 +230,13 @@ class Rules(unittest.TestCase):
             ("好玩嗎。", True),
             ("好一點了沒", True),
             ("人呢。", True),
+            ("你到底挑了沒有，別到最後又說隨便。", True),
+            ("外面在下雨，你帶傘沒，別淋濕。", True),
+            ("那你三個月都準備了些什麼，說來聽聽。", True),
+            ("累在哪，說來聽聽。", True),
+            ("你還要不要賴一下。", True),
+            ("我還沒，你先去。", False),
+            ("這是什麼怪關卡。", False),
             ("他問我好不好。", False),
             ("嗎啡是藥。", False),
         ):
@@ -344,6 +378,24 @@ class Behaviour(unittest.IsolatedAsyncioTestCase):
             )
             shown = [t for t in run.printed if "💬" in t]
             self.assertTrue(shown[0].startswith("\n10 分鐘後 · 露西亞闔上書\n"))
+
+    async def test_saved_before_shown(self):
+        """顯示當下中斷也不會重說：存檔裡已經扣掉這筆承諾。"""
+        saved = []
+        with running(replies(PROMISE)) as run:
+            show = run.session.output
+
+            def output(text):
+                if "💬" in text:
+                    saved.append(store.load_line().promises)
+                show(text)
+
+            run.session.output = output
+            await run.session.handle("想休息")
+            await run.until(START + 5)
+            self.assertEqual(len(store.load_line().promises), 1)
+            await run.until(START + 610)
+        self.assertEqual(saved, [()])
 
     async def test_promise_survives_talk_and_goodbye(self):
         with running(lambda m: PROMISE if m[-1]["content"].startswith("累") else None) as run:

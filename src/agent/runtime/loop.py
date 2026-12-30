@@ -476,7 +476,10 @@ class Session:
         if name == "life.promise_due":
             promise = self.line.promises[0]
             self.cue = promise.what, promise.note, promise.said_at
-            return f"露西亞說好的時間到了，現在回來做：{promise.what}。{guess}{PRESENT}"
+            return (
+                f"露西亞之前說過「{promise.quote}」，現在時間到了。"
+                f"這句要讓對方知道說好的時間到了：{promise.what}。{guess}{PRESENT}"
+            )
         if items:
             self.cue = do, note, base
             return "換話題，問記憶裡到期的事。"
