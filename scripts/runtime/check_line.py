@@ -1,4 +1,5 @@
-"""情境線的真實模型驗收，單獨使用實際 vLLM。通過標準見計畫 2026-12-30-continuous-scene-planner §4.3。
+"""情境線的真實模型驗收，單獨使用實際 vLLM。通過標準見
+docs/plans/completed/2026-12-30-continuous-scene-planner.md §4.3。
 
 .venv/Scripts/python.exe -B scripts/runtime/check_line.py promise   R1 承諾判讀三輪，約 3 分鐘
 .venv/Scripts/python.exe -B scripts/runtime/check_line.py reply     R2 首字，約 4 分鐘

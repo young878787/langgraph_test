@@ -2,7 +2,7 @@
 
 - 狀態：採用（修改 [0010](0010-dialogue-life.md) 的短沉默步驟、[0011](0011-prepared-proactive-lines.md) 第 1、3、4 條）
 - 日期：2026-12-30
-- 來源：[計畫書](../plans/active/2026-12-30-continuous-scene-planner.md) §1、§2、§5；使用者 2026-12-30 的決定
+- 來源：[計畫書](../plans/completed/2026-12-30-continuous-scene-planner.md) §1、§2、§5；使用者 2026-12-30 的決定
 
 ## 背景
 
