@@ -1,13 +1,19 @@
+import sys
 import unittest
 from unittest.mock import patch
 
-from support import MARK, beats_due, running, spoken
+from support import MARK, ROOT, beats_due, running, spoken
 
 from agent.affect.engine import advance
+from agent.affect.expression import WANTS
 from agent.events import life, scene
+from agent.perception import rushia_appraisal
 from agent.runtime import loop
 from agent.scenarios import CASES
-from agent.runtime.replay import START, replay
+from agent.runtime.replay import START, fixture, replay
+
+sys.path.insert(0, str(ROOT))
+from scripts.chat.support import FakeAppraiser
 
 
 class Silence(unittest.TestCase):
@@ -34,6 +40,35 @@ class Silence(unittest.TestCase):
             )
             self.assertNotIn(choice, recent[-3:])
             recent.append(choice)
+
+
+class Limit(unittest.IsolatedAsyncioTestCase):
+    async def test_longer_talk_raises_the_limit(self):
+        """V8：模型輸出不變時，聊得越久上限越高；被說安靜後從 1 拍重新開始。"""
+        with patch.object(rushia_appraisal, "shared_appraiser", FakeAppraiser), running() as run:
+            asks, wants = [], []
+
+            def organizer(ask):
+                asks.append(ask)
+                return fixture(ask)
+
+            run.session.hook.organize = organizer
+            for i in range(12):
+                await run.session.handle(f"第{i}句")
+                await run.until(run.now + 1)
+                wants.append(run.session.state["affect"].now[WANTS])
+            limits = [ask.limit for ask in asks]
+            self.assertEqual((limits[0], limits[-1]), (1, 3))
+            self.assertEqual(limits, sorted(limits))
+            self.assertEqual(wants, sorted(wants))
+            self.assertEqual(asks[1].talk[:2], (("對方", "第0句"), ("露西亞", run.answers[0][1]["response"])))
+            self.assertEqual(len(asks[-1].talk), loop.TALK)
+            for text in (CASES["S5"][-1], "又回來了"):
+                await run.session.handle(text)
+                await run.until(run.now + 1)
+            self.assertEqual(asks[-1].limit, 1)
+            for _, result in run.answers:
+                self.assertNotRegex(result["thought"] + str(result["memory"]), r"0\.\d")
 
 
 class Failure(unittest.IsolatedAsyncioTestCase):
