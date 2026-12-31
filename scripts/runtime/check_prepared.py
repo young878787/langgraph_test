@@ -73,8 +73,9 @@ class Live:
         await self.loop.submit("hist")
 
     def due(self):
-        upcoming = self.session.upcoming(self.session.clock())
-        return upcoming[1] if upcoming and self.session.line.step == 0 else None
+        """第一拍的到期時刻；AI 選擇不開口時是 None。"""
+        name, at = self.session.upcoming(self.session.clock()) or ("", None)
+        return at if name == "life.silence_due" and self.session.line.step == 0 else None
 
     async def planned(self):
         """等回覆後的編排做完。"""
@@ -108,7 +109,8 @@ async def ready():
 
         session.prepare, session.confirm = timed, finished
         task = asyncio.create_task(live.loop.run())
-        for text in LINES:
+        # 有些句子她會選擇不開口，多跑幾輪湊滿樣本。
+        for text in LINES * 3:
             if len(took) == SAMPLES:
                 break
             await live.say(text)
