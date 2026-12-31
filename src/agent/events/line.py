@@ -1,4 +1,4 @@
-"""情境線：沒有新訊息時，她下一次何時開口、說哪個方向。只做計算，AI 的提議在這裡核對後才採用。"""
+"""情境線：沒有新訊息時，她最多再開口三次，何時開口、說哪個方向。只做計算，AI 的提議在這裡核對後才採用。"""
 
 import math
 import re
@@ -7,19 +7,20 @@ from datetime import datetime
 
 from .life import next_hour, sleeping
 
-# 每一拍距離上一句的預設秒數，最後一個值一直沿用；AI 可在 0.5～1.5 倍內調整。
-GAPS = (45, 75, 180, 300, 600, 1200, 1800)
-BEATS = 3
+# 三拍各自距離上一句的秒數範圍（初值）。AI 只選節奏，秒數由這裡在範圍的三等分裡隨機取。
+RANGES = ((45, 180), (120, 600), (300, 1200))
+PACES = ("soon", "normal", "later")
+BEATS = len(RANGES)
 PROMISES = 3
 PROMISE_MINUTES = 180
 # 程式沒開或斷線而錯過的承諾，這段時間內還會補說。
 LATE = 15 * 60
 # 超過到期時刻這麼久才輪到的拍直接跳過，不補說。
 OVERDUE = 30
-# 承諾說完後這段時間內的下一拍取消，免得馬上又講同一件事。
-NEAR = 60
-# 續編連續失敗幾次就停。回覆後的第一次編排只多試一次。
-FAILURES = 3
+# 編排失敗幾次就停，也就是只多試一次。
+FAILURES = 2
+# 重試要趕在第一拍開始寫台詞之前。
+RETRY = RANGES[0][0] - 20
 
 _NUMBER = r"[\d一二兩三四五六七八九十半]+\s*個?半?"
 _TIME = re.compile(_NUMBER + r"(?:分鐘?|小時|鐘頭|點|刻)")
@@ -34,7 +35,14 @@ _ASKS = re.compile(
     r"|[你妳][^。！\n]*(?:要不要|什麼|哪|沒(?=[，。]|$))"
 )
 _NOTE_WORDS = re.compile(
-    r"[你妳]|對方|[「」『』\"“”]|[A-Za-z]{2,}|分鐘|小時|時間|計時|排程|系統|承諾"
+    r"[你妳]|[「」『』\"“”]|[A-Za-z]{2,}|分鐘|小時|時間|計時|排程|系統|承諾"
+)
+# 旁白裡的「對方」只能是她動作的受詞，寫法不在這裡面的一律當成在描述對方。
+_TOUCHES = re.compile(
+    r"[讓給替幫]對方"
+    r"|(?:[把向朝往對跟和陪等靠貼抱摟牽握拉扶推勾環拍摸蹭戳催轉想]|(?<!現)在)[著住過回]?對方"
+    r"(?![正還已又也在沒不睡醒累笑哭說走離])"
+    r"|[看望盯瞄到][著向了]?對方(?=$|[，。、；的那這手臉肩身背頭]|螢幕)"
 )
 
 
@@ -78,6 +86,8 @@ class Line:
     beats: tuple[Beat, ...] = ()
     promises: tuple[Promise, ...] = ()
     said: tuple[Said, ...] = ()
+    # 被新訊息中斷、還沒說的拍，只給下一次編排參考。
+    dropped: tuple[Beat, ...] = ()
 
 
 def asks(text):
@@ -88,17 +98,22 @@ def makes_appointment(text):
     return bool(_NEW_TIME.search(text))
 
 
-def gap(step):
-    return GAPS[min(step, len(GAPS) - 1)]
-
-
-def span(step):
-    return math.ceil(gap(step) * 0.5), int(gap(step) * 1.5)
+def limit(wants, turns):
+    """這次最多幾拍。wants 是互動意願的級別（-1 低、0 中、1 高），也不超過本段輪數。"""
+    return min(wants + 2, turns)
 
 
 def heard(state, at):
-    """對方有新訊息：還沒說的拍作廢，承諾與情境留給下一次編排判斷。"""
-    return replace(state, since=None, shown=at, step=0, beats=(), planned=False)
+    """對方有新訊息：還沒說的拍作廢，和承諾、情境一起留給下一次編排判斷。"""
+    return replace(
+        state,
+        since=None,
+        shown=at,
+        step=0,
+        beats=(),
+        dropped=state.beats or state.dropped,
+        planned=False,
+    )
 
 
 def forget(state):
@@ -109,11 +124,17 @@ def forget(state):
         doing="",
         turns=0,
         said=tuple(s for s in state.said if s.fresh),
+        dropped=(),
     )
 
 
 def close(state):
     return replace(forget(state), since=None, beats=())
+
+
+def lapse(state):
+    """因編排失敗或睡覺而結束：情境不再沿用，但聊過的輪數照算。"""
+    return replace(close(state), turns=state.turns)
 
 
 def replied(state, at, text):
@@ -132,13 +153,10 @@ def replied(state, at, text):
 
 
 def pending(state):
-    """下一次編排的時刻；還有拍沒說，或在等承諾時是 None。"""
-    if state.since is None or state.beats or (state.planned and state.promises):
+    """下一次編排的時刻。每次回覆後只編排一次，編排過就是 None。"""
+    if state.since is None or state.planned:
         return None
-    if state.planned or not state.failed:
-        return state.since
-    # 趕在第一拍開始寫台詞之前重試。
-    return state.since + gap(0) - 20
+    return state.since + (RETRY if state.failed else 0)
 
 
 def upcoming(state):
@@ -150,8 +168,8 @@ def upcoming(state):
     return None
 
 
-def adopt(state, plan, now, hours):
-    """核對編排結果。回傳新狀態與不採用的原因；原因不含對話內容。"""
+def adopt(state, plan, now, hours, most, rng):
+    """核對編排結果，most 是這次最多幾拍。回傳新狀態與不採用的原因；原因不含對話內容。"""
     reasons = []
     promises = list(state.promises)
     for item in plan["promises"]:
@@ -165,30 +183,38 @@ def adopt(state, plan, now, hours):
         failed=0,
         promises=tuple(promises),
         said=tuple(replace(s, fresh=False) for s in state.said[-8:]),
+        dropped=(),
     )
     if plan["quiet"]:
         return close(state), [*reasons, "要求安靜"]
-    beats = []
-    for item in plan["beats"][:BEATS]:
+    state = replace(state, thread=plan["thread"].strip()[:40] or state.thread)
+    if promises:
+        # 說好的時間到之前不說別的，說完這段就結束。
+        if plan["beats"]:
+            reasons.append("有承諾，不排拍")
+        return replace(state, since=None), reasons
+    if not plan["beats"]:
+        return replace(state, since=None), [*reasons, "編排選擇安靜"]
+    if len(plan["beats"]) > most:
+        reasons.append("超過上限")
+    beats, after = [], 0
+    for item in plan["beats"][:most]:
         if not isinstance(item, dict) or not _text(item.get("do")):
             reasons.append("拍沒有方向")
             continue
-        step = state.step + len(beats)
-        after = item.get("after")
-        if not _number(after) or not span(step)[0] <= after <= gap(step) * 1.5:
-            reasons.append("拍的時間不符")
-            after = gap(step)
+        pace = item.get("pace")
+        if pace not in PACES:
+            reasons.append("拍的節奏不符")
+            pace = "normal"
+        low, high = RANGES[len(beats)]
+        part = (high - low) / len(PACES)
+        start = low + part * PACES.index(pace)
+        # 後一拍不比前一拍短。
+        after = max(after, round(rng.uniform(start, start + part)))
         beats.append(Beat(after, item["do"].strip()[:40], _text(item.get("note"))))
     if not beats:
-        # 一定要留下一拍，否則會不停地立刻續編。
-        reasons.append("沒有可用的拍")
-        beats.append(Beat(gap(state.step), "接著說自己手上正在做的事"))
-    return (
-        replace(
-            state, thread=plan["thread"].strip()[:40] or state.thread, beats=tuple(beats)
-        ),
-        reasons,
-    )
+        return replace(state, since=None), [*reasons, "沒有可用的拍"]
+    return replace(state, beats=tuple(beats)), reasons
 
 
 def _promise(item, state, promises, now, hours):
@@ -232,20 +258,12 @@ def _promise(item, state, promises, now, hours):
     return ""
 
 
-def fail(state, activity):
-    """編排失敗。回傳新狀態與是否停止；續編失敗時先用預設時間說目前的活動。"""
+def fail(state):
+    """編排失敗。回傳新狀態與是否停止。"""
     failed = state.failed + 1
-    if failed >= (FAILURES if state.planned else 2):
-        return replace(close(state), failed=failed), True
-    beats = default_beats(state.step, activity)[:1] if state.planned else ()
-    return replace(state, failed=failed, beats=beats), False
-
-
-def default_beats(step, activity):
-    return tuple(
-        Beat(gap(step + i), f"接著說自己正在{activity}，多說一個新的細節")
-        for i in range(BEATS)
-    )
+    if failed >= FAILURES:
+        return replace(lapse(state), failed=failed), True
+    return replace(state, failed=failed), False
 
 
 def tidy(state, now, hours, *, skip):
@@ -260,19 +278,16 @@ def tidy(state, now, hours, *, skip):
             kept.append(promise)
     if reasons:
         state = replace(state, promises=tuple(kept))
-        if state.since is not None and not kept:
-            state = replace(state, since=now)
     if state.since is None:
         return state, reasons
+    if state.step >= BEATS or (state.planned and (state.promises or not state.beats)):
+        # 只有舊版存檔會這樣：說滿三拍、等續編，或承諾之後還排了拍。
+        return replace(state, since=None, beats=()), [*reasons, "舊的安排結束"]
     due = upcoming(state)
     beat = due and due[0] == "life.silence_due"
-    # 睡覺時被叫醒聊天，仍要編排一次才能整理原話；編排過就不再安排。
-    if (
-        next_hour(state.since, hours[0]) <= now
-        or (beat and sleeping(due[1], *hours))
-        or (state.planned and not state.beats and sleeping(now, *hours))
-    ):
-        return close(state), [*reasons, "睡眠"]
+    # 睡覺時被叫醒聊天，仍要編排一次才能整理原話；排出來的拍不說。
+    if next_hour(state.since, hours[0]) <= now or (beat and sleeping(due[1], *hours)):
+        return lapse(state), [*reasons, "睡眠"]
     if beat and skip and due[1] + OVERDUE < now:
         return take(state, due[0], now), [*reasons, "逾期跳過"]
     return state, reasons
@@ -282,16 +297,13 @@ def take(state, name, now):
     """送件前先記下這次開口，之後不論是否送達都不會再說同一筆。"""
     since = now if state.since is not None else None
     if name == "life.promise_due":
-        near = bool(state.beats) and state.beats[0].after <= NEAR
-        return replace(
-            state,
-            since=since,
-            step=state.step + near,
-            beats=state.beats[near:],
-            promises=state.promises[1:],
-        )
+        return replace(state, since=since, promises=state.promises[1:])
     if name == "life.silence_due":
-        return replace(state, since=since, step=state.step + 1, beats=state.beats[1:])
+        beats = state.beats[1:]
+        # 最後一拍結算後這段就結束，之後交給長聯絡。
+        return replace(
+            state, since=since if beats else None, step=state.step + 1, beats=beats
+        )
     return state
 
 
@@ -313,6 +325,7 @@ def note_reason(note, previous=""):
         (len(note) > 30, "過長"),
         ("\n" in note, "多行"),
         (_NOTE_WORDS.search(note), "用詞不符"),
+        ("對方" in _TOUCHES.sub("", note), "描述對方"),
         (note == previous, "重複"),
     ):
         if condition:

@@ -1,6 +1,6 @@
 # 0013 沉默時沿同一條情境線持續開口，由 AI 提議、後端核對
 
-- 狀態：採用（修改 [0010](0010-dialogue-life.md) 的短沉默步驟、[0011](0011-prepared-proactive-lines.md) 第 1、3、4 條；第 5 條的停用提示被 [0014](0014-discord-no-consent-gate.md) 修改）
+- 狀態：採用（修改 [0010](0010-dialogue-life.md) 的短沉默步驟、[0011](0011-prepared-proactive-lines.md) 第 1、3、4 條；第 5 條的停用提示被 [0014](0014-discord-no-consent-gate.md) 修改，第 1、2、4 條被 [0016](0016-short-line-ends.md) 修改）
 - 日期：2026-12-30
 - 來源：[計畫書](../plans/completed/2026-12-30-continuous-scene-planner.md) §1、§2、§5；使用者 2026-12-30 的決定
 

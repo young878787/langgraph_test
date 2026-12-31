@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from support import MARK, running, spoken
+from support import MARK, beats_due, running, spoken
 
 from agent.affect.engine import advance
 from agent.events import life, scene
@@ -55,6 +55,9 @@ class Failure(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 run.session.decisions[-1], (START + 25, "編排連續失敗，情境線結束")
             )
+            # 短線結束後仍由長聯絡接手，聊過的輪數照算。
+            self.assertIsNotNone(run.session.life.contact)
+            self.assertEqual(run.session.line.turns, 1)
             self.assertEqual(run.session.hook.pending, [(START, "測試")])
 
 
@@ -64,29 +67,27 @@ def instruction(messages):
 
 class Prepared(unittest.IsolatedAsyncioTestCase):
     async def test_times(self):
-        due = [45, 120, 300, 600]
         for reply in ("我在看小說。", "你在幹嘛？"):
 
             def say(messages, reply=reply):
                 return None if messages[-1]["content"].startswith(MARK) else reply
 
-            with self.subTest(reply), running(say) as run:
+            with self.subTest(reply), running(say, limit=3) as run:
                 await run.session.handle("嗨")
-                start = run.now
-                for at in due:
-                    await run.until(start + at - 0.1)
+                times = await beats_due(run)
+                self.assertEqual(len(times), 3)
+                for at in times:
+                    await run.until(at - 0.1)
                     shown = len(run.auto)
                     self.assertEqual(len(run.lines), shown + 1)
                     self.assertEqual(len(spoken(run)), shown)
-                    await run.until(start + at)
+                    await run.until(at)
                     self.assertEqual(len(run.auto), shown + 1)
-                await run.until(start + 900)
-                self.assertEqual(
-                    [at - start for at, _ in run.lines], [d - 10 for d in due]
-                )
-                self.assertEqual([at - start for at, _, _ in run.auto], due)
-                # 回覆後一次，三拍用完再續編一次。
-                self.assertEqual(run.session.hook.calls, 2)
+                await run.until(times[-1] + 3600)
+                self.assertEqual([at for at, _ in run.lines], [at - 10 for at in times])
+                self.assertEqual([at for at, _, _ in run.auto], times)
+                # 只在回覆後編排一次，三拍說完不續編。
+                self.assertEqual(run.session.hook.calls, 1)
 
     async def test_slow_line_sent_when_done(self):
         def say(messages):
@@ -95,8 +96,9 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
 
         with running(say) as run:
             await run.session.handle("嗨")
-            await run.until(START + 60)
-            self.assertEqual([at for at, _, _ in run.auto], [START + 60])
+            [at] = await beats_due(run)
+            await run.until(at + 15)
+            self.assertEqual([at for at, _, _ in run.auto], [at + 15])
             self.assertEqual(len(run.lines), 1)
 
     async def test_failed_line_not_retried(self):
@@ -106,24 +108,23 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
 
         with running(say) as run, self.assertLogs("agent.runtime.loop", "WARNING"):
             await run.session.handle("嗨")
-            await run.until(START + 100)
+            [at] = await beats_due(run)
+            await run.until(at + 100)
             self.assertEqual(len(run.lines), 1)
             self.assertEqual(spoken(run), [])
-            self.assertEqual(run.session.decisions[-1], (START + 45, "生成失敗"))
+            self.assertEqual(run.session.decisions[-1], (at, "生成失敗"))
 
     async def test_feelings_at_due_time(self):
-        with running() as run, patch.object(loop, "advance", wraps=advance) as feel:
+        with running(limit=3) as run, patch.object(loop, "advance", wraps=advance) as feel:
             await run.session.handle("嗨")
-            await run.until(START + 400)
-            self.assertEqual(
-                [c.args[1] for c in feel.call_args_list],
-                [START + 45, START + 120, START + 300],
-            )
+            times = await beats_due(run)
+            await run.until(times[-1])
+            self.assertEqual([c.args[1] for c in feel.call_args_list], times)
 
     async def talk(self, run, lines):
         for text in lines:
             await run.session.handle(text)
-        await run.until(run.now + 600)
+        await run.until((await beats_due(run))[-1])
         return [(instruction(m), m) for _, m in run.lines]
 
     def check_history(self, messages, texts):
@@ -145,9 +146,9 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
                     return None
                 return "這樣喔，然後呢？" if question else "我在看小說。"
 
-            with self.subTest(turns=len(texts)), running(say) as run:
+            with self.subTest(turns=len(texts)), running(say, limit=3) as run:
                 lines = await self.talk(run, texts)
-                self.assertEqual(len(lines), 4)
+                self.assertEqual(len(lines), 3)
                 for guidance, messages in lines:
                     self.assertTrue(guidance.startswith("接下來要說的："))
                     self.assertEqual("不問對方問題" in guidance, question)
@@ -164,34 +165,35 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
             return "那部電影我也想看。"
 
         for fn in (None, say):
-            with self.subTest(blocked_first=bool(fn)), running(fn) as run:
+            with self.subTest(blocked_first=bool(fn)), running(fn, limit=3) as run:
                 lines = await self.talk(run, CASES["S4"])
                 self.assertEqual(run.session.tracks[0]["status"], "blocked")
-                self.assertEqual(len(lines), 4)
-                self.assertEqual(len(run.auto), 3 if fn else 4)
+                self.assertEqual(len(lines), 3)
+                self.assertEqual(len(run.auto), 2 if fn else 3)
                 for _, messages in lines:
                     self.assertNotIn("電影", str(messages[1:]))
                     self.assertFalse([m for m in messages[1:-1] if m["role"] == "user"])
 
     async def test_material_due_track(self):
-        with running() as run:
+        with running(limit=3) as run:
             run.session.tracks = [
                 dict(
                     what="牙醫",
                     quote="要去看牙醫",
                     said_at=START - 86400,
-                    ask_after=START + 115,
+                    ask_after=START + 140,
                     status="open",
                     asked_at=None,
                 )
             ]
             await run.session.handle("嗨")
-            await run.until(START + 200)
+            second = (await beats_due(run))[1]
+            await run.until(second)
             guidance = instruction(run.lines[1][1])
             self.assertEqual(guidance, "換話題，問記憶裡到期的事。")
             self.assertIn("這次自然問一次進展", run.lines[1][1][-1]["content"])
             self.check_history(run.lines[1][1], ["嗨"])
-            self.assertEqual(run.session.tracks[0]["asked_at"], START + 120)
+            self.assertEqual(run.session.tracks[0]["asked_at"], second)
 
     async def test_facts_checked_again_when_due(self):
         """備好之後事實變了，到期不送。"""
@@ -199,17 +201,18 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
             (lambda s: s.tracks[0].update(asked_at=START), "追蹤事項已不能問"),
             (lambda s: s.tracks.clear(), "追蹤事項已不能問"),
         ):
-            with self.subTest(reason), running() as run:
+            with self.subTest(reason), running(limit=3) as run:
                 await run.session.handle(CASES["L1"][0])
-                await run.until(START + 60)
+                first, second, third = await beats_due(run)
+                await run.until(first)
                 run.session.tracks[0]["ask_after"] = START
-                await run.until(START + 119)
+                await run.until(second - 1)
                 self.assertEqual(len(run.lines), 2)
                 change(run.session)
-                await run.until(START + 120)
+                await run.until(second)
                 self.assertEqual(len(spoken(run)), 1)
-                self.assertEqual(run.session.decisions[-1], (START + 120, reason))
-                await run.until(START + 300)
+                self.assertEqual(run.session.decisions[-1], (second, reason))
+                await run.until(third)
                 self.assertEqual(len(spoken(run)), 2)
 
     async def test_line_checks(self):
@@ -235,9 +238,9 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
                     # 只有第一拍問過對方，後面的拍才會被擋。
                     return "這關好玩嗎？" if not index else f"換第{index}件事說說看。"
 
-                with self.subTest(text=text, step=step), running(say) as run:
+                with self.subTest(text=text, step=step), running(say, limit=3) as run:
                     await run.session.handle("嗨")
-                    await run.until(run.now + 310)
+                    await run.until((await beats_due(run))[-1])
                     blocked = text == bad
                     said = [m["content"] for m in spoken(run)]
                     self.assertEqual(len(run.lines), 3)
@@ -254,7 +257,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
         def say(messages):
             return f"第{len(run.lines)}次問你，在幹嘛？"
 
-        with running() as run:
+        with running(limit=3) as run:
             stream = run.provider.stream
 
             def asking(messages, *args):

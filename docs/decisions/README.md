@@ -20,9 +20,10 @@ ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-cont
 | [0010](0010-dialogue-life.md) | 對話、生命週期與追蹤 | 採用 | 聊天、記憶 | [0013](0013-continuous-scene-line.md) 第 1 條 | `test:scripts/runtime/test_events.py` |
 | [0011](0011-prepared-proactive-lines.md) | 主動發話先備好台詞，到期確認後才送出 | 採用 | 生命週期、聊天 | [0013](0013-continuous-scene-line.md) 第 1、2 條 | `test:scripts/runtime/test_loop.py`、`test:scripts/runtime/test_silence.py` |
 | [0012](0012-discord-text.md) | Discord 私訊以平台回執結算 | 採用 | 聊天、保存 | [0014](0014-discord-no-consent-gate.md) 第 1 條、[0015](0015-postgres-storage.md) 第 3 條 | `test:scripts/discord/` |
-| [0013](0013-continuous-scene-line.md) | 沉默時沿同一條情境線持續開口，由 AI 提議、後端核對 | 採用 | 生命週期、聊天、保存 | [0014](0014-discord-no-consent-gate.md) 第 1、2 條 | `test:scripts/runtime/test_line.py`、`test:scripts/discord/test_database.py` |
+| [0013](0013-continuous-scene-line.md) | 沉默時沿同一條情境線持續開口，由 AI 提議、後端核對 | 採用 | 生命週期、聊天、保存 | [0014](0014-discord-no-consent-gate.md) 第 1、2 條、[0016](0016-short-line-ends.md) 第 1、2、3、6 條 | `test:scripts/runtime/test_line.py`、`test:scripts/discord/test_database.py` |
 | [0014](0014-discord-no-consent-gate.md) | Discord 不設主動聯絡開關 | 採用 | 聊天、生命週期 | — | `test:scripts/discord/test_bot.py` |
 | [0015](0015-postgres-storage.md) | 持久資料存 PostgreSQL，結構由 Alembic 管理 | 採用 | 保存、部署 | — | `test:scripts/discord/test_postgres.py`、`test:scripts/discord/test_database.py` |
+| [0016](0016-short-line-ends.md) | 沉默時最多再說三次就交給長聯絡，次數由互動意願與 AI 共同決定 | 採用 | 生命週期、聊天、情緒 | — | `test:scripts/runtime/test_line.py`、`test:scripts/affect/test_engine.py` |
 
 ## 引用寫法
 

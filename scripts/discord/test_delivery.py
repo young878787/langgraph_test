@@ -60,7 +60,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             platform = Platform()
 
             async def send(name, result, items, note, plain):
-                self.assertIn(" · 露西亞", note)
+                # 長聯絡沒有旁白，只顯示過了多久，不補她手上的活動。
+                self.assertEqual((note, plain), ("過了一會兒", True))
                 await platform.send(result["response"])
                 return "真的送到了。", ""
 

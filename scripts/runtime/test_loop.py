@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from unittest.mock import AsyncMock, Mock
 
-from support import interrupt, running, spoken
+from support import beats_due, interrupt, running, spoken
 
 from agent.runtime.loop import Loop
 from agent import history_store
@@ -80,7 +80,9 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(stage), running() as run:
                 await run.session.handle("嗨")
                 # 編排在回覆後立刻開始，其餘三種停在第一拍前後；都在新回覆的第一拍之前結束。
-                seconds = 40 if stage == "organizing" else 60
+                seconds = 30
+                if stage != "organizing":
+                    seconds += (await beats_due(run))[0] - run.now
                 loop = await interrupt(run, stage, "我回來了", seconds)
                 self.assertEqual([t for t, _ in run.answers], ["嗨", "我回來了"])
                 self.assertEqual(spoken(run), [])
@@ -126,9 +128,9 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
             for command in ("hist", "tracks", "HIST"):
                 with self.subTest(stage=stage, command=command), running() as run:
                     await run.session.handle("嗨")
-                    answered = run.now
-                    await interrupt(run, stage, command, 60)
-                    self.assertEqual([m["at"] - answered for m in spoken(run)], [45])
+                    [at] = await beats_due(run)
+                    await interrupt(run, stage, command, at - run.now + 15)
+                    self.assertEqual([m["at"] for m in spoken(run)], [at])
                     self.assertEqual(len(run.lines), 1)
 
     async def test_changing_commands_drop_line(self):
