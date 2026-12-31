@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在部署主機上：同步依賴、補齊模型、跑離線測試、重啟 Discord 服務並確認連上。
+# 在部署主機上：同步依賴、補齊模型、跑離線測試、升級資料庫結構、重啟 Discord 服務並確認連上。
 # 用法：deploy/deploy.sh [--no-restart]。拉程式由呼叫端做（見 .github/workflows/deploy.yml 與 update.sh）。
 # repo 是公開的，Actions 紀錄任何人都看得到，這裡不得印出 .env、私訊內容或服務日誌。
 set -euo pipefail
@@ -33,6 +33,9 @@ if ! PYTHONPATH=src "$py" -B -c 'from agent.discord_bot.gateway import settings;
     echo "::error::.env 的 Discord 或 LLM 設定不完整，請在主機上對照 .env.example 檢查"
     exit 1
 fi
+
+# 結構有更新時會停服務、備份再升級；失敗就停在這裡，服務不啟動
+"$py" -B scripts/migrate.py "$unit"
 
 mkdir -p "$HOME/.config/systemd/user"
 sed "s|@DIR@|$PWD|g" "deploy/$unit" > "$HOME/.config/systemd/user/$unit"
