@@ -4,6 +4,7 @@ import queue
 import sys
 import threading
 import time
+from contextlib import suppress
 from datetime import datetime, timezone
 
 FIELDS = {
@@ -55,10 +56,13 @@ class Audit:
             with path.open(encoding="utf8") as stream:
                 start = int(json.loads(stream.readline())["at"] // 86400)
             if start != day or path.stat().st_size >= MAX_BYTES:
-                path.replace(path.with_name(f"{path.name}.{start}"))
+                # Windows 上有別的程式開著時換不了檔，先寫進原檔，下一筆再試。
+                with suppress(OSError):
+                    path.replace(path.with_name(f"{path.name}.{start}"))
         for file in path.parent.glob(path.name + ".[0-9]*"):
             if file.name.removeprefix(path.name + ".").isdigit() and int(file.suffix[1:]) <= day - 7:
-                file.unlink()
+                with suppress(OSError):
+                    file.unlink()
         row["utc"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
         with path.open("a", encoding="utf8") as stream:
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")

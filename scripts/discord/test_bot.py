@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -20,6 +21,7 @@ import psycopg
 from agent import logger
 from agent.config import AgentConfig
 from agent.llm.providers import ProviderError
+from agent.discord_bot.audit import Audit
 from agent.discord_bot.database import Database, Receipt
 from agent.discord_bot.gateway import Gateway, exclusive, settings
 from agent.discord_bot.inbox import Inbox
@@ -579,6 +581,33 @@ class Startup(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main.main()
             logs.assert_not_called()
+
+    def test_log_survives_a_held_file(self):
+        """換日時檔案或過期檔被別的程式開著，紀錄照寫；放開後才換檔。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            log, now = Path(tmp) / "discord.log", [START]
+            old = log.with_name(f"discord.log.{int(START // 86400) - 30}")
+            old.write_text("")
+            held = [patch.object(Path, name, side_effect=PermissionError) for name in ("replace", "unlink")]
+
+            def write(turn):
+                audit = Audit(log, lambda: now[0])
+                audit("turn", turn=turn)
+                audit.close()
+                self.assertFalse(audit.failed)
+
+            def turns(path):
+                return [json.loads(line)["turn"] for line in path.read_text(encoding="utf8").splitlines()]
+
+            for i, days in enumerate((0, 1, 1)):
+                now[0] = START + days * 86400
+                with held[0], held[1]:
+                    write(i)
+            self.assertEqual(turns(log), [0, 1, 2])
+            write(3)
+            self.assertEqual(turns(log), [3])
+            self.assertEqual(turns(log.with_name(f"discord.log.{int(START // 86400)}")), [0, 1, 2])
+            self.assertFalse(old.exists())
 
     def test_lock(self):
         with tempfile.TemporaryDirectory() as tmp, exclusive(Path(tmp)):
