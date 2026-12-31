@@ -492,8 +492,8 @@ class Session:
             return "換話題，問記憶裡到期的事。"
         beat = self.line.beats[0]
         self.cue = beat.do, beat.note, base
-        ask = "只說自己的事，不問對方問題。" if self.line.asked else ""
-        return f"接下來要說的：{beat.do}。{guess}{ask}{PRESENT}"
+        ask = "不問對方問題。" if self.line.asked else ""
+        return f"接下來要說的：{beat.do}。只說這件事，對話沒提過的細節不補。{guess}{ask}{PRESENT}"
 
     async def plan(self):
         """送達後立刻編排，每次回覆只有一次。結果核對後才採用。"""
@@ -591,7 +591,7 @@ class Session:
                 if thread
                 else "沒有新訊息，接續已說過的細節。"
             )
-            + "只說一句新的話，不重複前文、不解釋規則。",
+            + "只說一句，不重複前文、不解釋規則。",
             "proactive": True,
             "memory": memory(items, at),
         }

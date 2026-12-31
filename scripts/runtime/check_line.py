@@ -59,7 +59,7 @@ def scene(key, *talk, quiet=False, limit=3, dropped=(), activity="看推理小�
     return dict(key=key, talk=talk, quiet=quiet, limit=limit, dropped=dropped, activity=activity)
 
 
-# 前七個調過提示詞，後十個沒有，其中五個帶有被中斷的拍。
+# 都調過提示詞，其中五個帶有被中斷的拍。要驗沒看過的情境，另外用 JSON 傳入。
 SCENES = (
     scene("洗澡", "我先去洗澡", "去吧，水別開太燙。"),
     scene("靠著睡", "好累，讓我靠著睡一下", "靠過來吧。\n\n我不動，你睡。"),
