@@ -213,13 +213,14 @@ def verdict(config, talk, note, text):
         limit = time.monotonic() + 30
         raw = "".join(get_provider(config).stream(messages, 0, 200, limit, limit))
         try:
-            data = json.loads(raw.strip().removeprefix("```json").removesuffix("```"))
+            # 模型有時會在 JSON 後面補說明，只取第一個物件。
+            data, _ = json.JSONDecoder().raw_decode(raw[raw.index("{") :])
             if all(type(data[key]) is bool for key in FAULTS):
                 return {key for key in FAULTS if data[key]}
         except (ValueError, KeyError, TypeError):
             pass
         if not left:
-            raise ValueError("判讀格式不符")
+            raise ValueError(f"判讀格式不符：{raw!r}")
 
 
 def judge(new, old):
