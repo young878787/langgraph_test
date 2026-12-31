@@ -85,6 +85,12 @@ def return_deltas(gap_seconds: float) -> dict[str, float]:
     return dict(P.RETURN_DELTAS) if gap_seconds >= P.RETURN_GAP else {}
 
 
+def talk_deltas(turns: int) -> dict[str, float]:
+    """可觀測事實（契約 C5）：這句之前，本段已經聊了幾輪。"""
+    share = min(1.0, turns / P.TALK_TURNS)
+    return {name: value * share for name, value in P.TALK_DELTAS.items()}
+
+
 def excess(state: AffectState, f: FieldSpec) -> float:
     """高出平常值的比例，0～1；低於平常值取 0。"""
     return max(0.0, (state.now[f.name] - f.rest) / (1.0 - f.rest))

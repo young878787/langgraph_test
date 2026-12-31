@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from agent.affect.engine import merge_deltas, return_deltas, stimulate
+from agent.affect.engine import merge_deltas, return_deltas, stimulate, talk_deltas
 from agent.affect.expression import express
 from agent.perception.rushia_appraisal import Appraiser
 from agent.state import AgentState
@@ -13,7 +13,7 @@ def appraise(state: AgentState, appraiser: Appraiser, now: float) -> AgentState:
     affect = state["affect"]
     affect = replace(affect, at=min(affect.at, now))  # 系統時鐘被調回去時，不讓消退停住
     result = appraiser.appraise(state["user_input"])
-    deltas = merge_deltas(result.deltas, return_deltas(now - affect.at))
+    deltas = merge_deltas(result.deltas, return_deltas(now - affect.at), talk_deltas(state.get("turns", 0)))
     affect = stimulate(affect, deltas, now)
     expression = express(affect, state["affect_levels"])
     return {

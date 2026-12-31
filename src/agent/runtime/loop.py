@@ -340,6 +340,7 @@ class Session:
             **self.state,
             "memory": memory(items, at),
             "scene": context,
+            "turns": self.line.turns,
             "restriction": restriction,
         }
         try:

@@ -11,7 +11,7 @@ from long_script import ATTACK, COMFORT, FIELD_ORDER, HEAVIEST, NOTHING, deltas
 from agent.affect import engine
 from agent.affect.engine import (
     AffectState, advance, breaking_emotions, excess, initial_state, loads, merge_deltas, overflow, return_deltas,
-    stimulate, total_load, vent,
+    stimulate, talk_deltas, total_load, vent,
 )
 from agent.affect.params import BREAK_LOAD, FIELDS, FieldSpec
 
@@ -141,6 +141,32 @@ class StimulusTests(unittest.TestCase):
         self.assertEqual(return_deltas(3 * 3600 - 1), {})
         merged = merge_deltas({PLEASED: 2.5, SAD: -1.0}, return_deltas(3 * 3600))
         self.assertEqual(merged, {PLEASED: 3.0, SAD: -1.0, "wants_continue_interaction": 1.0})
+
+
+class TalkTests(unittest.TestCase):
+    """可觀測事實：本段聊得越久，互動意願越高；其他五欄不受影響。"""
+
+    WANTS = "wants_continue_interaction"
+
+    def test_grows_then_stops(self) -> None:
+        self.assertEqual([talk_deltas(n)[self.WANTS] for n in (0, 9, 18)], [0.0, 0.5, 0.5])
+        self.assertAlmostEqual(talk_deltas(3)[self.WANTS], 0.5 / 3)
+        self.assertEqual(set(talk_deltas(5)), {self.WANTS})
+
+    def test_longer_talk_is_never_less_willing(self) -> None:
+        rng = random.Random(3)
+        for _ in range(200):
+            state = at_level(wants_continue_interaction=rng.random(), genuinely_angry=rng.random())
+            raw = {name: rng.uniform(-2, 3) for name in FIELD_ORDER}
+            plain = stimulate(state, merge_deltas(raw), 1.0)
+            last = 0.0
+            for turns in range(12):
+                after = stimulate(state, merge_deltas(raw, talk_deltas(turns)), 1.0)
+                self.assertGreaterEqual(after.now[self.WANTS], last)
+                last = after.now[self.WANTS]
+                for name in set(FIELD_ORDER) - {self.WANTS}:
+                    self.assertEqual((after.now[name], after.base[name]), (plain.now[name], plain.base[name]))
+            self.assertEqual(stimulate(state, merge_deltas(raw, talk_deltas(0)), 1.0), plain)
 
 
 class BreakdownTests(unittest.TestCase):

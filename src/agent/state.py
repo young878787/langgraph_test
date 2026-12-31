@@ -15,6 +15,8 @@ class AgentState(TypedDict, total=False):
     restriction: str
     proactive: bool
     scene: str
+    # 這句之前，本段已經聊了幾輪；沒有給就當成剛開始
+    turns: int
     memory_enabled: bool
     conversation_history: List[Dict[str, str]]
     # 她唯一的一份情緒狀態（契約 C1）；affect_levels 是上一輪各欄的級別，供詞卡緩衝使用
