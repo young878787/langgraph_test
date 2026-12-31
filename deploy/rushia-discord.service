@@ -1,0 +1,22 @@
+# Discord 本人私訊服務。由 deploy/deploy.sh 安裝到 ~/.config/systemd/user/，@DIR@ 換成部署目錄。
+[Unit]
+Description=Rushia Discord DM service
+After=network-online.target
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=@DIR@
+# 作息以系統時區計算
+Environment=TZ=Asia/Taipei
+ExecStart=@DIR@/.venv/bin/python -B -X utf8 main.py --discord
+UMask=0077
+Restart=on-failure
+RestartSec=60
+# SIGINT 讓程式走正常收尾（結算、存檔）
+KillSignal=SIGINT
+TimeoutStopSec=70
+
+[Install]
+WantedBy=default.target

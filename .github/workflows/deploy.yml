@@ -1,0 +1,36 @@
+# 手動部署：在自架 runner（label langgraph-deploy，部署主機本機）執行部署目錄的 deploy/update.sh。
+# 部署目錄預設 ~/langgraph_test，可用 repo variable DEPLOY_DIR 覆寫。安裝與排錯見 docs/guides/deploy.md。
+# repo 是公開的：這個 workflow 只能手動觸發，不得加 push 或 pull_request 觸發。
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      restart:
+        description: 測試通過後重啟 Discord 服務
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, langgraph-deploy]
+    timeout-minutes: 45
+    steps:
+      - name: 更新到最新 main 並啟動
+        env:
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          RESTART: ${{ inputs.restart }}
+        run: |
+          dir="${DEPLOY_DIR:-$HOME/langgraph_test}"
+          if [ "$RESTART" = true ]; then
+            "$dir/deploy/update.sh"
+          else
+            "$dir/deploy/update.sh" --no-restart
+          fi

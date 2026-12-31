@@ -574,7 +574,6 @@ class Startup(unittest.TestCase):
                 main.main()
             logs.assert_not_called()
 
-    @unittest.skipUnless(sys.platform == "win32", "Windows 程序鎖")
     def test_lock(self):
         with tempfile.TemporaryDirectory() as tmp, exclusive(Path(tmp)):
             with self.assertRaises(OSError), exclusive(Path(tmp)):

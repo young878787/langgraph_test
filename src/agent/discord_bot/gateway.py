@@ -1,4 +1,4 @@
-"""Windows 單程序入口。登入只做一次，Gateway 重連沿用同一個對話。"""
+"""單程序入口（Windows／Linux）。登入只做一次，Gateway 重連沿用同一個對話。"""
 import asyncio
 import logging
 import os
@@ -48,19 +48,28 @@ def settings():
     return token, int(owner), config
 
 
+def _lock(handle, hold):
+    """不等待地取得或釋放程序鎖；別的程序持有時拋 OSError。"""
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK if hold else msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB if hold else fcntl.LOCK_UN)
+
+
 @contextmanager
 def exclusive(folder):
-    import msvcrt
-
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "service.lock").open("a+b") as handle:
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        _lock(handle, True)
         try:
             yield
         finally:
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            _lock(handle, False)
 
 
 class Gateway(discord.Client):
