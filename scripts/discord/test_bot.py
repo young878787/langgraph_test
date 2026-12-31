@@ -1,7 +1,6 @@
 import asyncio
 import hashlib
 import os
-import sqlite3
 import sys
 import tempfile
 import time
@@ -12,9 +11,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cluster
 from fixtures import ROOT, appraiser
 import discord
 import main
+import psycopg
 
 from agent import logger
 from agent.config import AgentConfig
@@ -66,19 +67,18 @@ class FakeSender:
 class Service(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.before = hashes()
-        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.now = START
         self.sender = FakeSender()
         self.provider = Replies()
         self.config = AgentConfig(backend="mock")
-        self.path = Path(self.tmp) / "chat.sqlite3"
+        self.url = cluster.database()
         self.gateway = Gateway()
         self.metrics = []
         self.addAsyncCleanup(self.finish)
         await self.open()
 
     async def open(self):
-        self.db = Database(self.path)
+        self.db = Database(self.url)
         saved = await self.db.call(self.db.open, BINDING, self.config, self.now)
         self.s = BotSession(self.config, saved, self.db, self.sender,
                             lambda event, **kw: self.metrics.append((event, kw)),
@@ -93,6 +93,13 @@ class Service(unittest.IsolatedAsyncioTestCase):
         await self.db.close()
         self.assertEqual(hashes(), self.before)
         self.assertNotRegex(str(self.metrics), "fake-token|fake-key|private-marker")
+
+    def stored(self):
+        """資料庫裡所有列的文字。"""
+        with psycopg.connect(self.url) as db:
+            tables = [name for name, in db.execute(
+                "SELECT tablename FROM pg_tables WHERE schemaname='public'").fetchall()]
+            return "".join(str(db.execute(f"SELECT t::text FROM {name} t").fetchall()) for name in tables)
 
     def push(self, key, text, **kwargs):
         self.gateway.dispatch("message", message(key, text, **kwargs))
@@ -133,7 +140,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.s.state["conversation_history"][-1]["content"],"今天好嗎？")
 
     async def test_failed_model_is_private_and_next_turn_runs(self):
-        error = Path(self.tmp) / "error.log"
+        error = Path(self.enterContext(tempfile.TemporaryDirectory())) / "error.log"
         self.enterContext(patch.object(logger, "ERROR_LOG",error))
         sink = logger.error_sink.set(lambda kind: self.s.audit("error", error=kind))
         stream = self.provider.stream
@@ -150,8 +157,8 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.s.state["affect"].can_vent)
         self.assertTrue(any(e == "error" for e, _ in self.metrics))
         self.assertNotRegex(str(self.sender.sent), "fake-key|fake-token|private-marker")
-        self.assertIn(b"private-marker", self.path.read_bytes())
-        self.assertNotIn(b"fake-token", self.path.read_bytes())
+        self.assertIn("private-marker", self.stored())
+        self.assertNotIn("fake-token", self.stored())
         self.push(4,"第二輪")
         await self.drain()
         self.assertEqual(self.s.outcome,"ok")
@@ -169,7 +176,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.provider.index, 0)
         self.assertEqual(self.s.turn, 0)
         self.assertIsNone(self.s.life.last_interaction)
-        self.assertNotIn(b"private-marker", self.path.read_bytes())
+        self.assertNotIn("private-marker", self.stored())
 
     async def test_real_loop_dedup_order_restart_and_cli_isolation(self):
         lines = ["quit", "exit", "hist", "reset", "reset"] + [f"第{i}輪" for i in range(20)]
@@ -448,7 +455,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         rows = await self.db.call(
             lambda: self.db.db.execute("SELECT content FROM parts UNION ALL SELECT content FROM turns").fetchall())
         self.assertEqual(sum(unique in s for s in self.sender.sent), 1)
-        for text in (*[str(r[0]) for r in rows], *seen, str(self.metrics),
+        for text in (*[str(r["content"]) for r in rows], *seen, str(self.metrics),
                      str(self.s.state["conversation_history"])):
             self.assertNotIn(unique, text)
         self.assertIn(("narration", dict(plain_note=False)), self.metrics)
@@ -471,13 +478,10 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.reasons()[-1], "不會主動開口：上次送件失敗或結果不明")
 
     async def test_restart_keeps_talking_without_commands(self):
-        """強制中止後重開，或沿用舊版存下的停用狀態，都不必下指令就會開口。"""
+        """重開後不必下指令就會開口。"""
         self.push(3, "嗨")
         await self.drain()
         await self.db.close()
-        with sqlite3.connect(self.path) as db:
-            db.execute("UPDATE profile SET clean=0, consent='quiet', revoked='99'")
-        db.close()
         self.sender.sent.clear()
         await self.open()
         await self.advance(50)
@@ -552,9 +556,9 @@ class Service(unittest.IsolatedAsyncioTestCase):
                 self.s.state["conversation_history"].clear()
 
     async def test_storage_error_stops_loop(self):
-        self.db.commit = Mock(side_effect=sqlite3.OperationalError("fake-key"))
+        self.db.commit = Mock(side_effect=psycopg.OperationalError("fake-key"))
         self.push(3,"!reset")
-        with self.assertRaises(sqlite3.OperationalError):
+        with self.assertRaises(psycopg.OperationalError):
             await self.loop.run()
         self.assertFalse(self.sender.sent)
 
@@ -562,11 +566,13 @@ class Service(unittest.IsolatedAsyncioTestCase):
 class Startup(unittest.TestCase):
     def test_backend_and_flags(self):
         env = dict(DISCORD_OWNER_ID="11", DISCORD_BOT_TOKEN="fake-token", AI_MODEL="test",
-                   AI_API_URL="https://example.invalid", LLM_BACKEND="vllm")
+                   AI_API_URL="https://example.invalid", LLM_BACKEND="vllm",
+                   DATABASE_URL="postgresql://rushia@127.0.0.1/rushia")
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(settings()[1], 11)
         for overrides in (dict(LLM_BACKEND="mock"),dict(LLM_BACKEND=""),dict(DISCORD_OWNER_ID="bad"),
-                          dict(AI_API_URL="http://external.invalid"), dict(DISCORD_BOT_TOKEN="")):
+                          dict(AI_API_URL="http://external.invalid"), dict(DISCORD_BOT_TOKEN=""),
+                          dict(DATABASE_URL="")):
             with patch.dict(os.environ, {**env, **overrides}, clear=True), self.assertRaises(ValueError):
                 settings()
         with patch.object(sys, "argv", ["main.py", "--discord", "--continuous"]), patch.object(main, "init_logs") as logs:

@@ -2,41 +2,18 @@
 import asyncio
 import json
 import random
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 
-from agent import affect_store, history_store
+from psycopg.rows import dict_row
+
+from agent import affect_store, history_store, postgres
 from agent.affect.engine import vent
 from agent.events import life, line
 from agent.graph import new_state
 from agent.nodes.writeback import partial_ratio
 from agent.runtime.store import parse_life, parse_line, parse_tracks
-
-# profile 的 revoked、clean、consent 已停用，保留欄位以沿用既有資料庫。
-SCHEMA = """
-CREATE TABLE profile (
-    id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, revoked TEXT NOT NULL, binding TEXT NOT NULL, clean INTEGER NOT NULL,
-    consent TEXT NOT NULL CHECK(consent IN ('off','on','quiet')), snapshot TEXT NOT NULL
-);
-CREATE TABLE seen (message TEXT PRIMARY KEY, at REAL NOT NULL);
-CREATE TABLE turns (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, at REAL NOT NULL,
-    message TEXT UNIQUE, content TEXT, generation TEXT, delivery TEXT, outcome TEXT,
-    visible INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0, recovery TEXT
-);
-CREATE TABLE parts (
-    turn INTEGER REFERENCES turns ON DELETE CASCADE, seq INTEGER, nonce TEXT UNIQUE,
-    message TEXT UNIQUE, content TEXT, at REAL, PRIMARY KEY(turn,seq)
-);
-CREATE VIEW chat AS
-    SELECT id AS turn, at, 'in' AS direction, message, kind, content, outcome, delivery
-      FROM turns WHERE message IS NOT NULL
-    UNION ALL
-    SELECT turn, p.at, 'out', p.message, kind, p.content, outcome, delivery
-      FROM parts p JOIN turns t ON t.id=p.turn WHERE p.message IS NOT NULL;
-"""
 
 
 @dataclass(frozen=True)
@@ -50,9 +27,20 @@ def feelings(state):
     return dict(version=1, **asdict(state["affect"]), levels=state["affect_levels"])
 
 
+def storable(value):
+    """PostgreSQL 不收 NUL 與落單的代理字元，留著會讓整筆交易失敗、服務停止。"""
+    if isinstance(value, str):
+        return value.replace("\0", "").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {key: storable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [storable(item) for item in value]
+    return value
+
+
 def snapshot(state, rhythm, tracks, story=None):
-    return json.dumps(dict(affect=feelings(state), life=asdict(rhythm), tracks=tracks,
-                           line=asdict(story or line.Line())))
+    return json.dumps(storable(dict(affect=feelings(state), life=asdict(rhythm), tracks=tracks,
+                                    line=asdict(story or line.Line()))))
 
 
 def parse_affect(data):
@@ -63,8 +51,8 @@ def parse_affect(data):
 
 
 class Database:
-    def __init__(self, path):
-        self.path = path
+    def __init__(self, url):
+        self.url = url
         self.db = None
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="discord-db")
 
@@ -85,58 +73,59 @@ class Database:
             self.db.close()
             self.db = None
 
+    def connect(self):
+        """登入 Discord 前先確認資料庫可用、沒有別的寫入者、結構版本相符。"""
+        # 斷線不重連：提交結果可能不明，結束後由下次啟動從已提交的事實復原。
+        self.db = postgres.connect(self.url, autocommit=True, row_factory=dict_row)
+        postgres.lock(self.db)
+        # 遷移也要這把鎖，取得後版本就不會再變。
+        expected, found = postgres.head(), postgres.version(self.db)
+        if found != expected:
+            raise ValueError(f"database version {found}, expected {expected}")
+
     def open(self, binding, config, now):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fresh = not self.path.exists()
-        self.db = db = sqlite3.connect(self.path, timeout=1)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        db.execute("PRAGMA synchronous=FULL")
-        if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
-            raise ValueError("unexpected journal mode")
+        if self.db is None:
+            self.connect()
+        db = self.db
         key = json.dumps(binding)
         state = new_state(config, now)
-        with db:
-            if fresh:
-                db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
-                db.execute("INSERT INTO profile VALUES(1,0,'0',?,1,'on',?)",
+        with db.transaction():
+            if db.execute("""SELECT NOT EXISTS (SELECT FROM profile) AND NOT EXISTS (SELECT FROM turns)
+                             AS fresh""").fetchone()["fresh"]:
+                db.execute("INSERT INTO profile(id,paused,binding,snapshot) VALUES(1,false,%s,%s)",
                            (key, snapshot(state, life.Life(), [])))
-            else:
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                    raise ValueError("integrity")
             row = db.execute("SELECT * FROM profile WHERE id=1").fetchone()
             if not row or row["binding"] != key:
                 raise ValueError("binding")
-            data = json.loads(row["snapshot"])
+            data = row["snapshot"]
             state["affect"], state["affect_levels"] = parse_affect(data["affect"])
             rhythm, tracks = parse_life(data["life"]), parse_tracks(data)
             # 舊快照沒有情境線，當成還沒開始。
             self.line = parse_line(data["line"]) if "line" in data else line.Line()
-            self.paused = bool(row["paused"])
+            self.paused = row["paused"]
             for unfinished in db.execute("SELECT * FROM turns WHERE outcome IS NULL").fetchall():
                 rhythm = self._recover(unfinished, state, rhythm, config)
             self._trim(config.max_history_turns)
             state["conversation_history"] = self._history()
-            db.execute("UPDATE profile SET snapshot=?", (snapshot(state, rhythm, tracks, self.line),))
+            db.execute("UPDATE profile SET snapshot=%s", (snapshot(state, rhythm, tracks, self.line),))
             self._expire(now)
-            seen = dict(db.execute("SELECT message,at FROM seen"))
+            seen = {row["message"]: row["at"] for row in db.execute("SELECT message,at FROM seen")}
             last = db.execute("SELECT outcome FROM turns ORDER BY id DESC LIMIT 1").fetchone()
-        return state, rhythm, tracks, seen, last[0] if last else "none"
+        return state, rhythm, tracks, seen, last["outcome"] if last else "none"
 
     def _recover(self, row, state, rhythm, config):
         # 最後一次成功回執和整輪必定一起提交，未結輪只能有前綴。
         turn, kind = row["id"], row["kind"]
-        parts = self.db.execute("SELECT * FROM parts WHERE turn=? ORDER BY seq", (turn,)).fetchall()
+        parts = self.db.execute("SELECT * FROM parts WHERE turn=%s ORDER BY seq", (turn,)).fetchall()
         text = "".join(p["content"] or "" for p in parts)
         result = "unknown" if parts and not parts[-1]["message"] else "interrupted"
-        self.db.execute("UPDATE turns SET outcome=?,delivery=?,visible=?,recovery=NULL WHERE id=?",
+        self.db.execute("UPDATE turns SET outcome=%s,delivery=%s,visible=%s,recovery=NULL WHERE id=%s",
                         ("partial" if text else "failed", result, bool(text), turn))
         if kind == "reply":
             # 這則訊息進來時還沒重存快照，之前安排的拍一併作廢。
             self.line = line.heard(self.line, row["at"])
         if kind == "reply" and row["recovery"]:
-            info = json.loads(row["recovery"])
+            info = row["recovery"]
             affect, levels = parse_affect(info["affect"])
             state["affect"] = vent(affect, partial_ratio(text, info["minimum"]))
             state["affect_levels"] = levels
@@ -148,7 +137,7 @@ class Database:
     def _history(self):
         messages = []
         for row in self.db.execute("SELECT * FROM turns WHERE visible ORDER BY id"):
-            parts = self.db.execute("SELECT content,at FROM parts WHERE turn=? AND message IS NOT NULL ORDER BY seq",
+            parts = self.db.execute("SELECT content,at FROM parts WHERE turn=%s AND message IS NOT NULL ORDER BY seq",
                                     (row["id"],)).fetchall()
             if not parts or any(not p["content"] for p in parts):
                 raise ValueError("missing receipt")
@@ -164,69 +153,72 @@ class Database:
         return history_store._parse(json.dumps(dict(version=2, messages=messages)))
 
     def receive(self, message, at, content):
-        with self.db as db:
-            db.execute("INSERT INTO seen VALUES(?,?)", (message, at))
-            return db.execute("INSERT INTO turns(kind,at,message,content) VALUES('reply',?,?,?)",
-                              (at, message, content)).lastrowid
+        with self.db.transaction():
+            self.db.execute("INSERT INTO seen(message,at) VALUES(%s,%s)", (message, at))
+            return self.db.execute("""INSERT INTO turns(kind,at,message,content)
+                VALUES('reply',%s,%s,%s) RETURNING id""", (at, message, storable(content))).fetchone()["id"]
 
     def before(self, turn, kind, at, seq, nonce, candidate, track=None, saved=None):
         """送件前記錄。saved 是已扣掉這次開口的快照，中斷後不會再說同一筆。"""
-        with self.db as db:
+        db = self.db
+        with db.transaction():
             if saved is not None:
-                db.execute("UPDATE profile SET snapshot=?", (saved,))
+                db.execute("UPDATE profile SET snapshot=%s", (saved,))
             if turn is None:
-                turn = db.execute("INSERT INTO turns(kind,at) VALUES(?,?)", (kind, at)).lastrowid
+                turn = db.execute("INSERT INTO turns(kind,at) VALUES(%s,%s) RETURNING id",
+                                  (kind, at)).fetchone()["id"]
             info = dict(track=track)
             if kind == "reply":
                 info.update(affect=feelings(candidate), minimum=candidate["expression"].sentences[0])
-            db.execute("UPDATE turns SET generation=?,recovery=? WHERE id=?",
+            db.execute("UPDATE turns SET generation=%s,recovery=%s WHERE id=%s",
                        (candidate["response_outcome"], json.dumps(info), turn))
-            db.execute("INSERT INTO parts(turn,seq,nonce) VALUES(?,?,?)", (turn, seq, nonce))
+            db.execute("INSERT INTO parts(turn,seq,nonce) VALUES(%s,%s,%s)", (turn, seq, nonce))
             return turn
 
     def receipt(self, turn, seq, receipt):
-        with self.db:
+        with self.db.transaction():
             self._receipt(turn, seq, receipt)
 
     def _receipt(self, turn, seq, receipt):
         changed = self.db.execute(
-            "UPDATE parts SET message=?,content=?,at=? WHERE turn=? AND seq=? AND message IS NULL",
-            (receipt.message, receipt.content, receipt.at, turn, seq))
+            "UPDATE parts SET message=%s,content=%s,at=%s WHERE turn=%s AND seq=%s AND message IS NULL",
+            (receipt.message, storable(receipt.content), receipt.at, turn, seq))
         if changed.rowcount != 1:
             raise ValueError("unexpected receipt")
 
     def _trim(self, limit):
-        self.db.execute("""UPDATE turns SET visible=0,pending=0 WHERE visible AND id <
-            (SELECT id FROM turns WHERE visible AND kind='reply' ORDER BY id DESC LIMIT 1 OFFSET ?)""",
+        self.db.execute("""UPDATE turns SET visible=false,pending=false WHERE visible AND id <
+            (SELECT id FROM turns WHERE visible AND kind='reply' ORDER BY id DESC LIMIT 1 OFFSET %s)""",
             (limit - 1,))
 
     def _expire(self, now):
         cutoff = now - 30 * 86400
-        self.db.execute("DELETE FROM turns WHERE at<? AND NOT visible AND NOT pending AND outcome IS NOT NULL",
+        self.db.execute("DELETE FROM turns WHERE at<%s AND NOT visible AND NOT pending AND outcome IS NOT NULL",
                         (cutoff,))
-        expired = self.db.execute("""DELETE FROM seen WHERE at<? AND message NOT IN
+        expired = self.db.execute("""DELETE FROM seen WHERE at<%s AND message NOT IN
             (SELECT message FROM turns WHERE visible AND message IS NOT NULL) RETURNING message""",
             (cutoff,))
-        return [row[0] for row in expired]
+        return [row["message"] for row in expired]
 
     def commit(self, saved, now, *, command=None, reset=False, organized=False, paused=False,
                turn=None, last=None, generation=None, delivery=None, outcome=None, limit=20):
-        with self.db as db:
+        db = self.db
+        with db.transaction():
             if command:
-                db.execute("INSERT INTO seen VALUES(?,?)", command)
+                db.execute("INSERT INTO seen(message,at) VALUES(%s,%s)", command)
             if reset:
-                db.execute("UPDATE turns SET visible=0,pending=0 WHERE visible")
+                db.execute("UPDATE turns SET visible=false,pending=false WHERE visible")
             if organized:
-                db.execute("UPDATE turns SET pending=0 WHERE pending")
+                db.execute("UPDATE turns SET pending=false WHERE pending")
             if turn is not None:
                 if last:
                     self._receipt(turn, *last)
-                changed = db.execute("""UPDATE turns SET generation=?,delivery=?,outcome=?,
-                    visible=?,pending=(kind='reply' AND ?='ok'),recovery=NULL
-                    WHERE id=? AND outcome IS NULL""",
+                changed = db.execute("""UPDATE turns SET generation=%s,delivery=%s,outcome=%s,
+                    visible=%s,pending=(kind='reply' AND %s='ok'),recovery=NULL
+                    WHERE id=%s AND outcome IS NULL""",
                     (generation, delivery, outcome, outcome != "failed", outcome, turn))
                 if changed.rowcount != 1:
                     raise ValueError("duplicate settlement")
                 self._trim(limit)
-            db.execute("UPDATE profile SET snapshot=?,paused=?", (saved, paused))
+            db.execute("UPDATE profile SET snapshot=%s,paused=%s", (saved, paused))
             return self._expire(now)

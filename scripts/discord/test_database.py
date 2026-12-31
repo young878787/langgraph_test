@@ -1,15 +1,18 @@
 import asyncio
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import cluster
+import psycopg
 from fixtures import ROOT, appraiser
 
 from agent import logger
@@ -27,19 +30,24 @@ BINDING = (11, 22, 33)
 CONFIG = AgentConfig(backend="mock")
 
 
-def crash(path, stop):
-    """每個交易的 commit 前後直接中止子行程，包含真實的 rollback journal。"""
-    db = Database(path)
+def crash(url, stop):
+    """每個交易的 commit 前後直接中止子行程，由伺服器回滾未提交的交易。"""
+    db = Database(url)
     state, life, tracks, *_ = db.open(BINDING, CONFIG, NOW)
     candidate = {**state, **appraise({**state, "user_input": "嗨"}, appraiser(), NOW),
                  "response_outcome": "ok"}
     count = 0
 
-    def before_commit(sql):
-        if sql == "COMMIT" and count == stop:
-            os._exit(7)
+    transaction = db.db.transaction
 
-    db.db.set_trace_callback(before_commit)
+    @contextmanager
+    def before_commit():
+        with transaction():
+            yield
+            if count == stop:
+                os._exit(7)
+
+    db.db.transaction = before_commit
     turn = None
     for action in (
         lambda turn: db.receive("1", NOW, "嗨"),
@@ -79,9 +87,9 @@ class FileSender:
         return Receipt(str(1000 + self.path.stat().st_size), text, NOW + 600), "ok"
 
 
-async def keep_promise(folder, stop="", first=False):
+async def keep_promise(folder, url, stop="", first=False):
     """說好十分鐘後回來。stop 是中止的時機；不中止就說完並正常關閉。"""
-    db = Database(folder / "chat.sqlite3")
+    db = Database(url)
     restored = await db.call(db.open, BINDING, CONFIG, NOW)
     now = [NOW]
 
@@ -108,23 +116,30 @@ async def keep_promise(folder, stop="", first=False):
     return session
 
 
+def aborted(commands):
+    """中止點各用自己的資料庫，互不相依，同時跑。回傳各子行程的結束碼。"""
+    def run(args):
+        return subprocess.run([sys.executable, "-B", __file__, *map(str, args)], timeout=60, cwd=ROOT).returncode
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(run, commands))
+
+
 class Storage(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.path = self.root / "chat.sqlite3"
+        self.url = cluster.database()
 
     def test_power_loss(self):
-        for stop in range(10):
+        cases = [(cluster.database(), stop) for stop in range(10)]
+        for (url, stop), code in zip(cases, aborted(cases)):
             with self.subTest(stop=stop):
-                path = self.root / str(stop)
-                result = subprocess.run([sys.executable, "-B", __file__, str(path), str(stop)],
-                                        timeout=30, cwd=ROOT)
-                self.assertEqual(result.returncode, 7)
+                self.assertEqual(code, 7)
                 previous = None
                 for _ in range(2):
-                    db = Database(path)
+                    db = Database(url)
                     try:
                         state, rhythm, tracks, seen, outcome = db.open(BINDING, CONFIG, NOW + 43200)
                         self.assertEqual(bool(seen), stop > 0)
@@ -150,21 +165,23 @@ class Storage(unittest.TestCase):
 
     def test_promise_at_most_once(self):
         """V6：計時中、寫台詞中、送件前、送件後未收到回執各中止一次再重開。"""
-        for stop, total in (("timing", 1), ("generating", 1), ("before", 0), ("after", 1)):
+        totals = dict(timing=1, generating=1, before=0, after=1)
+        cases = [(self.root / stop, cluster.database(), stop) for stop in totals]
+        for folder, *_ in cases:
+            folder.mkdir()
+        for (folder, url, stop), code in zip(cases, aborted(cases)):
+            total = totals[stop]
             with self.subTest(stop=stop):
-                folder = self.root / stop
-                folder.mkdir()
-                result = subprocess.run([sys.executable, "-B", __file__, str(folder), stop], timeout=30, cwd=ROOT)
-                self.assertEqual(result.returncode, 7)
+                self.assertEqual(code, 7)
                 for _ in range(2):
-                    session = asyncio.run(keep_promise(folder))
+                    session = asyncio.run(keep_promise(folder, url))
                     self.assertEqual(session.line.promises, ())
                 sent = folder / "sent"
                 lines = sent.read_text(encoding="utf8").splitlines() if sent.exists() else []
                 self.assertEqual(lines, ["-# 10 分鐘後 · 露西亞闔上書|十分鐘到了，起來。"] * total)
 
     def test_snapshot_without_line(self):
-        db = Database(self.path)
+        db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
         old = json.loads(snapshot(state, rhythm, tracks))
         del old["line"]
@@ -175,7 +192,7 @@ class Storage(unittest.TestCase):
         db._close()
 
     def test_reply_cut_off_drops_planned_beats(self):
-        db = Database(self.path)
+        db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
         promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600)
         story = line.Line(since=NOW, beats=(line.Beat(45, "看書"),), promises=(promise,))
@@ -192,7 +209,7 @@ class Storage(unittest.TestCase):
         return new_state(CONFIG, NOW)["affect"]
 
     def test_context_retention_binding_reset_and_lock(self):
-        db = Database(self.path)
+        db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
         saved = snapshot(state, rhythm, tracks)
         for i in range(25):
@@ -201,7 +218,7 @@ class Storage(unittest.TestCase):
                       dict(state, expression=type("E", (), {"sentences": (1, 2)}), response_outcome="ok"))
             db.commit(saved, NOW, turn=turn, last=(0, Receipt(str(100+i), "嗯。", NOW)),
                       generation="ok", delivery="ok", outcome="ok")
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(psycopg.errors.UniqueViolation):
             db.receive("1", NOW, "重複")
         db._close()
         with self.assertRaises(ValueError):
@@ -211,23 +228,21 @@ class Storage(unittest.TestCase):
         self.assertEqual(len(state["conversation_history"]), 40)
         self.assertEqual(state["conversation_history"][0]["content"], "本人5")
         self.assertEqual(len(seen), 25)
-        self.assertEqual(db.db.execute("SELECT count(*) FROM chat").fetchone()[0], 50)
+        self.assertEqual(db.db.execute("SELECT count(*) AS n FROM chat").fetchone()["n"], 50)
         db.commit(saved, NOW + 31*86400)
-        self.assertEqual(db.db.execute("SELECT count(*) FROM chat").fetchone()[0], 40)
-        block = sqlite3.connect(self.path)
-        try:
-            block.execute("BEGIN IMMEDIATE")
-            with self.assertRaises(sqlite3.OperationalError):
+        self.assertEqual(db.db.execute("SELECT count(*) AS n FROM chat").fetchone()["n"], 40)
+        db.db.execute("SET lock_timeout='100ms'")
+        with psycopg.connect(self.url) as block:
+            block.execute("LOCK TABLE seen IN ACCESS EXCLUSIVE MODE")
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
                 db.receive("locked", NOW, "失敗")
-        finally:
-            block.close()
         db.commit(saved, NOW, reset=True)
         self.assertFalse(db._history())
-        self.assertEqual(db.db.execute("SELECT count(*) FROM chat").fetchone()[0], 40)
+        self.assertEqual(db.db.execute("SELECT count(*) AS n FROM chat").fetchone()["n"], 40)
         db._close()
 
     def test_unconfirmed_contact_and_exactly_one_settlement(self):
-        db = Database(self.path)
+        db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
         for sent in (False, True):
             turn = db.before(None, "life.contact_due", NOW, 0, str(sent), {"response_outcome":"ok"})
@@ -263,8 +278,8 @@ class Storage(unittest.TestCase):
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[2].isdecimal():
-        crash(Path(sys.argv[1]), int(sys.argv[2]))
-    elif len(sys.argv) == 3 and Path(sys.argv[1]).is_dir():
-        asyncio.run(keep_promise(Path(sys.argv[1]), sys.argv[2], first=True))
+        crash(sys.argv[1], int(sys.argv[2]))
+    elif len(sys.argv) == 4 and Path(sys.argv[1]).is_dir():
+        asyncio.run(keep_promise(Path(sys.argv[1]), sys.argv[2], sys.argv[3], first=True))
     else:
         unittest.main()

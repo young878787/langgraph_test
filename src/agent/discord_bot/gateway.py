@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import discord
+from psycopg.conninfo import conninfo_to_dict
 
 from agent import logger
 from agent.config import AgentConfig
@@ -23,7 +24,7 @@ from .sender import Sender
 from .session import BotSession
 
 ROOT = Path(__file__).resolve().parents[3]
-DATA = ROOT / "data" / "discord" / "chat.sqlite3"
+DATA = ROOT / "data" / "discord"
 LOG = ROOT / "logs" / "runtime" / "discord.log"
 
 
@@ -32,6 +33,9 @@ def settings():
     owner = os.getenv("DISCORD_OWNER_ID", "").strip()
     if not token or not (owner.isascii() and owner.isdecimal() and 0 < int(owner) < 2**64):
         raise ValueError("Discord")
+    database = os.getenv("DATABASE_URL", "").strip()
+    if not database:
+        raise ValueError("DATABASE_URL")
     config = AgentConfig()
     validate_backend(config)
     backend = config.backend.lower().strip()
@@ -45,7 +49,7 @@ def settings():
             url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
         ):
             raise ValueError("HTTPS")
-    return token, int(owner), config
+    return token, int(owner), config, database
 
 
 def _lock(handle, hold):
@@ -122,9 +126,10 @@ async def supervise(client, inbox):
             await client.close()
 
 
-async def serve(token, owner, config, audit):
-    db, appraiser = Database(DATA), Appraiser()
+async def serve(token, owner, config, database, audit):
+    db, appraiser = Database(database), Appraiser()
     try:
+        await db.call(db.connect)
         async with Gateway() as client, aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=15)
         ) as http:
@@ -134,7 +139,8 @@ async def serve(token, owner, config, audit):
             warm = not await asyncio.to_thread(appraiser.warm_up)
             audit("warmup", degraded=not warm)
             session = BotSession(config, restored, db, sender, audit, appraiser=appraiser, warm=warm)
-            inbox = Inbox(session, binding, (token, os.getenv("AI_API_KEY"), os.getenv("GOOGLE_API_KEY")))
+            inbox = Inbox(session, binding, (token, os.getenv("AI_API_KEY"), os.getenv("GOOGLE_API_KEY"),
+                                             conninfo_to_dict(database).get("password")))
             await supervise(client, inbox)
     finally:
         appraiser.close()
@@ -146,12 +152,12 @@ def run():
     logging.disable(logging.CRITICAL)
     audit = None
     try:
-        token, owner, config = settings()
-        with exclusive(DATA.parent):
+        token, owner, config, database = settings()
+        with exclusive(DATA):
             audit = Audit(LOG)
             sink = logger.error_sink.set(lambda kind: audit("error", error=kind))
             try:
-                asyncio.run(serve(token, owner, config, audit))
+                asyncio.run(serve(token, owner, config, database, audit))
             except Exception as exc:
                 audit("fatal", error=type(exc).__name__)
                 raise
@@ -161,6 +167,6 @@ def run():
     except KeyboardInterrupt:
         return
     except Exception as exc:
-        print(f"Discord 服務未能繼續，請檢查設定、連線、程序鎖和儲存。({type(exc).__name__})",
+        print(f"Discord 服務未能繼續，請檢查設定、連線、程序鎖和資料庫。({type(exc).__name__})",
               file=sys.stderr)
         raise SystemExit(1) from None
