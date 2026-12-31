@@ -114,6 +114,7 @@ class Rules(unittest.TestCase):
                     state, reasons = adopt(self.state, plan(beat(pace=pace)), seed=seed)
                     self.assertTrue(low <= state.beats[0].after <= high)
                     self.assertEqual(reasons, [] if pace in line.PACES else ["拍的節奏不符"])
+                    self.assertEqual(adopt(self.state, plan(beat(pace=pace)), seed=seed)[0], state)
                     seen.add(state.beats[0].after)
             self.assertGreater(len(seen), 20)
         for paces in itertools.product(line.PACES, repeat=3):
