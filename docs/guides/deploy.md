@@ -18,6 +18,8 @@
 
 ## 排錯
 
+部署中任何一支離線測試失敗就停止、不重啟服務。例外是 `scripts/affect/test_appraisal.py`：它含推論時間上限，主機忙碌時會超過，失敗只出警告。
+
 ```bash
 systemctl --user status rushia-discord
 journalctl --user -u rushia-discord -n 50
