@@ -6,9 +6,9 @@
 
 1. 確認只在本人 DM 使用，Bot 從空白狀態開始，CLI 保留原有存檔。確認接受下方資料政策、程式執行中就會主動聯絡，以及完整停機期間不補收。
 2. 在 [Discord Developer Portal](https://discord.com/developers/applications) 建立專用 Bot，關閉公開安裝。裝到本人控制的私人伺服器，確認能開啟一對一私訊。只訂閱 DM，不需要管理員、訊息內容特權、成員、狀態或語音權限。發佈可存取的資料政策與更正、刪除途徑後，將其網址填入 Portal。
-3. 使用低權限帳號執行，限制專案的 `.env`、`data/discord/`、`logs/runtime/` 及暫存與備份存取權。核對磁碟靜態加密、系統時區 `Taipei Standard Time`、本機六欄模型 `AI_models/rushia_emotion/` 及到 Discord、模型服務的對外連線。無需公開連接埠。
+3. 使用低權限帳號執行，限制專案的 `.env`、`data/`、`logs/runtime/` 及暫存與備份存取權。核對磁碟靜態加密、系統時區 `Taipei Standard Time`、本機六欄模型 `AI_models/rushia_emotion/` 及到 Discord、模型服務的對外連線。無需公開連接埠。
 4. 在專案根的 `.env` 內填入 `DISCORD_BOT_TOKEN` 和 `DISCORD_OWNER_ID`。前者用 Bot Token，後者用本人「複製使用者 ID」的數字。不要把密鑰放在命令列、排程 XML、對話或驗收紀錄中。
-5. 明確設定 `LLM_BACKEND`。vLLM 需要 `AI_API_URL` 和 `AI_MODEL`，可選 `AI_API_KEY`。遠端用 HTTPS，本機迴圈位址可用 HTTP。Google 使用既有 `GOOGLE_API_KEY`、`GOOGLE_MODEL`。先確認服務商的資料用途、保留及訓練條款。未設定或 mock 均拒絕啟動。
+5. 明確設定 `LLM_BACKEND`。vLLM 需要 `AI_API_URL` 和 `AI_MODEL`，可選 `AI_API_KEY`。遠端用 HTTPS，本機迴圈位址可用 HTTP。Google 使用既有 `GOOGLE_API_KEY`、`GOOGLE_MODEL`。`DATABASE_URL` 指向 PostgreSQL，建立方式見[部署手冊](deploy.md)。先確認服務商的資料用途、保留及訓練條款。未設定或 mock 均拒絕啟動。
 
 在根目錄以 PowerShell 執行。安裝指令會更新專案虛擬環境。
 
@@ -27,38 +27,28 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 |---|---|
 | `!status` | 主動聯絡是否開啟（關閉時附原因）、暖機、最近結果、記憶輪數、作息與未回次數。不影響沉默計時 |
 | `!reset` | **立即執行，不再確認。** 重設上下文、情緒、作息、追蹤與說好的時間，保留查閱紀錄 |
-| 清除全部資料 | 關閉程式後刪除 `data/discord/` 與 `logs/runtime/discord.log*` |
+| 清除全部資料 | 關閉程式後執行 `TRUNCATE profile, seen, turns, parts RESTART IDENTITY;`，並刪除 `data/backup/`、`data/discord/` 與 `logs/runtime/` 的 `discord.log*`、`migrate.log` |
 
 沒有新訊息時她會接著說自己在做的事，間隔由約 45 秒拉長到約 30 分鐘，直到你回覆、道別或她睡覺。她說好 3 小時內要回來的時間會回來。之後的長聯絡間隔 3～12 小時，睡眠延後，連續三次未回即停。想讓她安靜，直接說「先不要傳訊息」，長聯絡仍會有；要完全停止就關閉程式。不想再被問的事，跟她說別再問。
 
 主動台詞上方的小字是旁白，寫出過了多久、她在做什麼。旁白不存進對話或日誌。重新啟動後照常主動開口，不論上次是否正常關閉。
 
-額外原文保留 30 天，現行最近 20 輪及其間的主動發話、待整理原文與有效追蹤按用途保留。運行日誌以 UTC 日輪替，保留當日及前六日，單檔約 4 MiB。清理在啟動及後續寫入時進行。停機期間不執行清理。完整清除後核對資料庫及其 journal、WAL、SHM 與 `discord.log` 和輪替檔均已消失。空的程序鎖檔可保留。服務不建立備份，自行另存的備份需同步處理。平台、外部模型副本另行管理，不保證物理抹除。重開應無舊上下文。
+額外原文保留 30 天，現行最近 20 輪及其間的主動發話、待整理原文與有效追蹤按用途保留。運行日誌以 UTC 日輪替，保留當日及前六日，單檔約 4 MiB。清理在啟動及後續寫入時進行。停機期間不執行清理。完整清除後核對四張表為空，備份、`discord.log` 和輪替檔均已消失。空的程序鎖檔可保留。只有升級資料庫結構前會自動備份，留最近 3 份，不受 30 天清理管理；自行另存的備份與匯出需同步處理。平台、外部模型副本另行管理，不保證物理抹除。重開應無舊上下文。
 
 ## 本機查閱與排錯
 
-`logs/runtime/discord.log` 每行一筆 JSON，按 `turn` 對照資料庫。勿公開原文、ID 或密鑰。以下查詢僅在本機顯示最近一天的紀錄，請在私人終端執行。若要查單輪，將 WHERE 換為 `WHERE turn = 3`。
+`logs/runtime/discord.log` 每行一筆 JSON，按 `turn` 對照資料庫。勿公開原文、ID 或密鑰。遠端連入見[部署手冊](deploy.md#遠端連入)。以下查詢顯示最近一天的紀錄，請在私人終端執行。若要查單輪，將 WHERE 換為 `WHERE turn = 3`。
 
-```powershell
-@'
-import sqlite3
-db = sqlite3.connect("file:data/discord/chat.sqlite3?mode=ro", uri=True, timeout=1)
-try:
-    for row in db.execute("""
-        SELECT turn,datetime(at,'unixepoch'),direction,message,kind,content,outcome,delivery
-        FROM chat WHERE at >= unixepoch('now','-1 day') ORDER BY turn,at,message
-    """):
-        print(row)
-finally:
-    db.close()
-'@ | .venv\Scripts\python.exe -B -X utf8 -c "import sys; exec(sys.stdin.buffer.read().decode('utf-8-sig'))"
+```sql
+SELECT turn, time, direction, message, kind, content, outcome, delivery
+FROM chat WHERE time >= now() - interval '1 day' ORDER BY turn, time, message;
 ```
 
 `turns` 的 `generation` 是模型結果，`delivery` 記最後傳輸狀態，`outcome` 是回寫結果。用 `parts` 的 `turn,seq` 查分段。輸入時間取平台建立時間，輸出時間取本機確認時間，`platform_ms` 另從平台訊息 ID 計算首則建立時間差。成功僅表示平台接受。沒有主動開口時，查 `event` 為 `decision` 的紀錄，`reason` 會寫原因。本人未必看見或已讀。
 
 - 佇列滿時依通知重送。尚未提交的排隊訊息可能因停機遺失。程序重啟不掃描私訊或重跑未完成生成。
 - `unknown` 代表平台是否接受無法確認。僅保留已確認前綴，先檢查平台，避免自行重複送出。送達不明或 403 時暫停主動開口，重啟後仍暫停，你下次傳訊息就恢復。403 先修復權限。401 停機核對設定。
-- 綁定不符、資料庫鎖定、損壞或提交失敗時停止服務，先保護原檔，確認帳號、程序鎖、磁碟、存取權與資料完整性。不要用 CLI 的 reset 修理。日誌寫入失敗會在本機警示。若需回退，停排程、確認程序退出，保留受保護的 Bot 資料，再切回原 CLI。
+- 綁定不符、資料庫連不上、已有另一個寫入者、結構版本不符或提交失敗時停止服務。先確認帳號、`DATABASE_URL`、PostgreSQL 狀態與 `alembic current`，不要直接改資料。不要用 CLI 的 reset 修理。日誌寫入失敗會在本機警示。若需回退，停排程、確認程序退出，保留受保護的 Bot 資料，再切回原 CLI。
 
 ## 前景驗收與常駐
 

@@ -23,6 +23,7 @@ flowchart TD
     Inbox --> Runtime
     Session --> Sender
     Session --> Database["discord_bot.database"]
+    Database --> Postgres["postgres"]
     Sender --> Database
     Main --> Scenarios["scenarios"]
     Main --> HistoryStore["history_store"]
@@ -87,6 +88,7 @@ flowchart TD
 | `llm.providers` | `MockProvider`、`VllmProvider`、`GoogleAIStudioProvider`，共同介面只有 `stream`；`get_provider`、`validate_backend`；失敗一律拋 `ProviderError` | 外部服務 |
 | `llm.output_parser` | `clean_response`、`streamable_text`、`may_be_wrapped`；`to_taiwan`（OpenCC `s2tw`）、`complete_clauses` | 純 |
 | `history_store` | 連續對話模式的原文存檔 `load`、`save`、`clear`；`write_replacing`、`set_aside` 供兩份存檔共用 | 檔案 IO |
+| `postgres` | PostgreSQL 連線與逾時、單一寫入者鎖、結構版本；bot、`migrations/env.py` 與 `scripts/migrate.py` 共用 | 資料庫 IO |
 | `affect_store` | 連續對話模式的六欄情緒存檔 `load`、`save`、`clear` | 檔案 IO |
 | `logger` | 寫 `logs/runtime/error.log`、`logs/runtime/prompts.md` | 檔案 IO |
 | `events`、`tracking` | 事件與作息規則、情境線與承諾的核對、追蹤更新及素材 | 純計算，organize 另有模型請求 |
@@ -143,7 +145,7 @@ CI 不會執行這些腳本；在 repo 根目錄手動執行，建議先設 `LLM
 
 | 腳本 | 形式 | 涵蓋 |
 |---|---|---|
-| `scripts/discord/test_*.py` | unittest | 本人 DM、SQLite 交易與復原、傳送取消、權限、生命週期、CLI 隔離 |
+| `scripts/discord/test_*.py` | unittest | 本人 DM、PostgreSQL 交易與復原、結構版本與遷移、傳送取消、權限、生命週期、CLI 隔離。`cluster.py` 開暫存叢集 |
 | `scripts/test_memory_changes.py` | 自製 assert | 短期上下文（契約 C17）：原文連續、截斷、重啟、沒有摘要呼叫；檔頭有舊摘要案例的逐項對應 |
 | `scripts/chat/test_chat_failures.py` | unittest | 呼叫失敗、總時限、後端設定（假 HTTP、假時鐘） |
 | `scripts/chat/test_chat_modes.py` | unittest | 選單 2、3 的歷史、重啟、reset、實送文字、對話與情緒兩份存檔的異常、紀錄數值 |

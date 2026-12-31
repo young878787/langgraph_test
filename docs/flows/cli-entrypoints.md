@@ -95,7 +95,7 @@ flowchart TD
 
 ## O. Discord 私訊
 
-階段為 Gateway 事件迴圈、模型執行緒和 SQLite 寫入執行緒。登入和 DM 核對完成後才開始收件，重連沿用同一個 Session。
+階段為 Gateway 事件迴圈、模型執行緒和 PostgreSQL 寫入執行緒。先連資料庫、取得單一寫入者鎖並核對結構版本，再登入。登入和 DM 核對完成後才開始收件，重連沿用同一個 Session。
 
 ```mermaid
 flowchart TD

@@ -12,6 +12,6 @@
 
 ## Discord 離線驗證
 
-在根目錄跑 `.venv/Scripts/python.exe -B -X utf8 -m unittest discover -s scripts/discord`。測試以暫存庫逐筆中止收件、送前、分段回執與結算，重開兩次。檢查 20 輪可見範圍、30 天清理、帳號綁定和強制中止後照常主動開口。日誌只接受運行指標，測試不得接觸正式 token 或 CLI 存檔。
+在根目錄跑 `.venv/Scripts/python.exe -B -X utf8 -m unittest discover -s scripts/discord`。測試自行用 `initdb` 在暫存目錄開一次性 PostgreSQL（需安裝伺服器程式，以 Linux 為準），不讀 `DATABASE_URL`。逐筆中止收件、送前、分段回執與結算，重開兩次。檢查 20 輪可見範圍、30 天清理、帳號綁定和強制中止後照常主動開口。日誌只接受運行指標，測試不得接觸正式 token、正式資料庫或 CLI 存檔。改表結構時跑 `scripts/discord/test_postgres.py`。
 
 安裝 `requirements.txt` 後逐支執行 `scripts/discord/test_*.py`。Gateway 以 SDK 派發假訊息，送件以 loopback HTTP 核對回執、冷卻、取消和重試。本機六欄模型須就緒，外部生成使用替身。人工與實際常駐驗收見[私訊手冊](discord-text-server.md)。勿以假平台或本機六欄通過推定真實 LLM、Discord 或長期服務合格。
