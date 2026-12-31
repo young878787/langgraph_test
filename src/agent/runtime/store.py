@@ -55,14 +55,17 @@ def parse_line(data):
             "beats": tuple(Beat(**b) for b in data["beats"]),
             "promises": tuple(Promise(**p) for p in data["promises"]),
             "said": tuple(Said(**s) for s in data["said"]),
+            # 舊存檔沒有這一欄。
+            "dropped": tuple(Beat(**b) for b in data.get("dropped", ())),
         }
     )
-    numbers = [b.after for b in state.beats]
+    beats = (*state.beats, *state.dropped)
+    numbers = [b.after for b in beats]
     numbers += [n for p in state.promises for n in (p.said_at, p.due)]
     numbers += [s.at for s in state.said]
     numbers += [n for n in (state.since, state.shown) if n is not None]
     texts = [state.thread, state.doing, *(s.text for s in state.said)]
-    texts += [t for b in state.beats for t in (b.do, b.note)]
+    texts += [t for b in beats for t in (b.do, b.note)]
     texts += [t for p in state.promises for t in (p.what, p.quote, p.note)]
     if not (
         all(number(n) for n in numbers)

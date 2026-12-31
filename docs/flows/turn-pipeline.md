@@ -42,7 +42,7 @@ flowchart TD
     Infer --> Got{"時限內有結果"}
     Got -- "是" --> Deltas["六個變化量"]
     Got -- "否：缺檔、例外、逾時、仍在忙" --> Empty["⚠️ 變化為空<br/>原因寫 appraisal_error"]
-    Deltas --> Merge["engine.merge_deltas<br/>加上久別回來的 engine.return_deltas"]
+    Deltas --> Merge["engine.merge_deltas<br/>加上久別回來的 engine.return_deltas<br/>與本段聊了幾輪的 engine.talk_deltas"]
     Empty --> Merge
     Merge --> Stim["engine.stimulate<br/>先補算經過時間的消退，再套用變化"]
     Stim --> Express["expression.express<br/>情緒卡、嘴硬、意願、temperature、句數"]

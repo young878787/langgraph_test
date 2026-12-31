@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from support import MARK, running, spoken
+from support import MARK, beats_due, running, spoken
 
 from agent import history_store
 from agent.affect.cards import CLOSING
@@ -81,8 +81,10 @@ class Offline(unittest.IsolatedAsyncioTestCase):
 
             # 回來後繼續沉默，情境線不能從前一段對話撿回結案原文。
             requests.clear()
-            await run.until(run.now + 600)
-            self.assertEqual(len(requests), 4)
+            times = await beats_due(run)
+            await run.until(run.now + 3600)
+            self.assertEqual(len(requests), len(times))
+            self.assertTrue(times)
             self.assertNotIn("拔完了", str(requests))
             self.assertNotIn("牙醫", str(requests))
             run.now += 4 * 3600
@@ -141,21 +143,24 @@ class Offline(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m["at"] for m in spoken(run)], [wake])
 
     async def test_silence_near_bedtime(self):
-        for start, made, sent in (
-            (self.at(23, 22, 59, 20), [], []),
-            (self.at(23, 22, 59, 10), [35], [45]),
-            (self.at(24, 6, 59, 20), [40, 110, 290, 590], [45, 120, 300, 600]),
-            (self.at(24, 3), [], []),
+        # 睡著時收到的訊息，醒來後才到期的拍照說；拖過就寢時間的不說。
+        for start, count in (
+            (self.at(23, 22, 59, 20), 0),
+            (self.at(23, 22, 57), 1),
+            (self.at(24, 6, 59, 20), 3),
+            (self.at(24, 3), 0),
         ):
             with (
                 self.subTest(start=datetime.fromtimestamp(start)),
-                running(lambda messages: None) as run,
+                running(lambda messages: None, limit=3) as run,
             ):
                 run.now = start
                 await run.session.handle("嗨")
-                await run.until(start + 600)
-                self.assertEqual([t - start for t, _ in run.lines], made)
-                self.assertEqual([m["at"] - start for m in spoken(run)], sent)
+                times = await beats_due(run)
+                await run.until(start + 2400)
+                times = times[:count]
+                self.assertEqual([m["at"] for m in spoken(run)], times)
+                self.assertEqual([t for t, _ in run.lines], [t - 10 for t in times])
 
 
 if __name__ == "__main__":

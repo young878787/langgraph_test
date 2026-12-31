@@ -77,10 +77,14 @@ def fixture(ask):
 
 
 def spacing(times, start):
-    """每一拍和上一句的間隔都在允許範圍內。"""
+    """最多三拍，每一拍和上一句的間隔都在允許範圍內，而且後一拍不比前一拍短。"""
     gaps = [b - a for a, b in zip([start, *times], times, strict=False)]
-    return bool(gaps) and all(
-        line.gap(i) * 0.5 <= g <= line.gap(i) * 1.5 for i, g in enumerate(gaps)
+    return (
+        0 < len(gaps) <= line.BEATS
+        and gaps == sorted(gaps)
+        and all(
+            low <= g <= high for g, (low, high) in zip(gaps, line.RANGES, strict=False)
+        )
     )
 
 
@@ -202,13 +206,17 @@ class Replay:
                             if e.name == "life.silence_due" and e.at > start
                         ]
                         steps = [step for _, step in beats]
-                        self.checks["主動間隔與次序"] = steps == [
-                            *range(1, len(steps) + 1)
-                        ] and spacing([at for at, _ in beats], start)
+                        # 真實模型可以選擇這次不開口。
+                        self.checks["主動間隔與次序"] = (
+                            self.real and not beats
+                        ) or (
+                            steps == [*range(1, len(steps) + 1)]
+                            and spacing([at for at, _ in beats], start)
+                        )
                     elif self.key == "S4":
                         # 只看封鎖之後說的；第一拍可能早於下一則訊息，那時還沒說別再問。
                         later = [text for _, _, text in self.auto[count:]]
-                        self.checks["不提電影"] = bool(later) and not any(
+                        self.checks["不提電影"] = (self.real or bool(later)) and not any(
                             "電影" in text for text in later
                         )
                     else:

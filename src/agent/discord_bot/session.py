@@ -72,7 +72,7 @@ class BotSession(Session):
                 # 整理完成後，生成仍可被新文字取消。下一筆交易須先清掉舊批次。
                 if not self.hook.pending:
                     self.clear_pending = True
-                self.audit("model", attempts=1, purpose="organize")
+                self.audit("model", attempts=1, purpose="organize", limit=self.limit)
         if prepared is None and self.ready and self.ready[1]:
             self.audit("model", attempts=self.ready[1].get("llm_attempts", 1), purpose="proactive")
 

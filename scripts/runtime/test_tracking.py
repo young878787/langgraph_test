@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import interrupt, running, spoken
+from support import beats_due, interrupt, running, spoken
 
 from agent import history_store
 from agent.events.line import Line
@@ -159,13 +159,13 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
 
     async def test_blocked_topic_never_reaches_the_line(self):
         """模型沿用帶著那件事的舊情境時，情境與方向都不採用。"""
-        with running() as run:
+        with running(limit=3) as run:
 
             def organizer(ask):
                 changes = [dict(what="看電影", quote=t, status="blocked") for _, t in ask.lines if "別再問" in t]
                 plan = simple_plan(ask)
                 plan["thread"] = "對方要看電影"
-                plan["beats"] = [dict(after=45, do="問看哪部電影")] * 3
+                plan["beats"] = [dict(pace="soon", do="問看哪部電影")] * 3
                 return plan, update(ask.tracks, changes, ask.lines)
 
             run.session.hook.organize = organizer
@@ -179,7 +179,7 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(state.thread and state.beats)
             self.assertNotIn("電影", state.thread + "".join(b.do + b.note for b in state.beats))
             # 之後的主動台詞看得到自己剛說過的，看不到封鎖前的對話。
-            await run.until(run.now + 200)
+            await run.until((await beats_due(run))[-1])
             self.assertGreater(len(run.lines), 1)
             sent = [m["content"] for m in spoken(run)]
             seen = "".join(m["content"] for m in run.lines[-1][1][1:-1])

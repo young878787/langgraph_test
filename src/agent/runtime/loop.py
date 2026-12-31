@@ -10,7 +10,7 @@ from functools import partial
 from agent import affect_store, history_store
 from agent.affect.cards import TURN_RULE_RETURN
 from agent.affect.engine import advance
-from agent.affect.expression import express
+from agent.affect.expression import MIDDLE, WANTS, express
 from agent.events import dialogue, life, line
 from agent.events.base import Event
 from agent.graph import new_state
@@ -25,6 +25,8 @@ from .hooks import AfterReply
 log = logging.getLogger(__name__)
 
 READ_ONLY = ("hist", "tracks")
+# 編排時附上本段最近幾則對話。
+TALK = 12
 # 主動台詞共用：她看不到對方，也只能說眼前的事。
 PRESENT = "只說現在或剛剛的事，不編以前的經歷，不約新的時間。"
 
@@ -150,6 +152,9 @@ class Session:
         self.cue = "", "", None
         self.taken = None
         self.planning = False
+        # 最近一次編排的拍數上限，只供紀錄。
+        self.limit = None
+        # 上一則顯示過的旁白動作，不連著用同一句。
         self.note = ""
         self.muted = ""
         if restored is not None:
@@ -340,6 +345,7 @@ class Session:
             **self.state,
             "memory": memory(items, at),
             "scene": context,
+            "turns": self.line.turns,
             "restriction": restriction,
         }
         try:
@@ -486,24 +492,31 @@ class Session:
             return "換話題，問記憶裡到期的事。"
         beat = self.line.beats[0]
         self.cue = beat.do, beat.note, base
-        ask = "只說自己的事，不問對方問題。" if self.line.asked else ""
-        return f"接下來要說的：{beat.do}。{guess}{ask}{PRESENT}"
+        ask = "不問對方問題。" if self.line.asked else ""
+        return f"接下來要說的：{beat.do}。只說這件事，對話沒提過的細節不補。{guess}{ask}{PRESENT}"
 
     async def plan(self):
-        """送達後立刻編排，或在一段情境線用完後續編。結果核對後才採用。"""
+        """送達後立刻編排，每次回覆只有一次。結果核對後才採用。"""
         self.planning = True
+        wants = self.state["affect_levels"].get(WANTS, MIDDLE)
+        self.limit = line.limit(wants, self.line.turns)
         ask = Ask(
             self.clock(),
             list(self.hook.pending),
             list(self.tracks),
             self.line,
             self.activity(),
+            self.limit,
+            tuple(
+                ("對方" if m["role"] == "user" else "露西亞", m["content"])
+                for m in self.topic_history()[-TALK:]
+            ),
         )
         result = await self.hook.run(ask)
         self.planning = False
         now = self.clock()
         if result is None:
-            self.line, stopped = line.fail(self.line, self.activity())
+            self.line, stopped = line.fail(self.line)
             self.record("編排連續失敗，情境線結束" if stopped else "編排失敗")
             if stopped and self.life.contact is not None and self.life.contact <= now:
                 self.life = life.schedule(self.life, now, *self.hours, self.rng)
@@ -520,10 +533,12 @@ class Session:
             # 模型會沿用還帶著那件事的舊情境，所以這次只說她手上的活動。
             plan = simple_plan(ask, quiet=plan["quiet"], promises=plan["promises"])
         self.tracks = tracks
-        self.line, reasons = line.adopt(self.line, plan, now, self.hours)
+        self.line, reasons = line.adopt(
+            self.line, plan, now, self.hours, self.limit, self.rng
+        )
         for reason in reasons:
             self.record(reason)
-        log.info("編排完成 turn=%s", self.turn)
+        log.info("編排完成 turn=%s 上限=%s", self.turn, self.limit)
         for message in self.state["conversation_history"]:
             if message.pop("pending_at", None) is not None:
                 self.dirty_history = True
@@ -576,7 +591,7 @@ class Session:
                 if thread
                 else "沒有新訊息，接續已說過的細節。"
             )
-            + "只說一句新的話，不重複前文、不解釋規則。",
+            + "只說一句，不重複前文、不解釋規則。",
             "proactive": True,
             "memory": memory(items, at),
         }
@@ -632,12 +647,16 @@ class Session:
         return name, result, items, reason
 
     def narration(self):
-        """台詞上方的旁白與是否用了預設。只顯示，不進歷史、提示詞或日誌。"""
+        """台詞上方的旁白與是否只有時間。只顯示，不進歷史、提示詞或日誌。"""
         _, note, base = self.cue
-        plain = bool(line.note_reason(note, self.note))
-        self.note = f"露西亞正在{self.activity()}" if plain else note
         passed = line.elapsed(self.clock() - base if base else 0)
-        return f"{passed} · {self.note}", plain
+        reason = line.note_reason(note, self.note)
+        if reason:
+            if note:
+                self.record("旁白退回：" + reason)
+            return passed, True
+        self.note = note
+        return f"{passed} · {note}", False
 
     def finish_line(self, name, result, items, reason, text):
         now = self.clock()

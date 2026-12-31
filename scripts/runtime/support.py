@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from agent import affect_store, history_store
+from agent.events import line
 from agent.runtime.loop import Loop
 from agent.runtime.replay import Replay
 
@@ -17,12 +18,16 @@ MARK = "（主動開口，對方沒有新發言）"
 
 
 @contextmanager
-def running(say=None):
-    """離線的 Session，存檔隔離。run.lines 記下每次主動生成的時刻與訊息；say 指定台詞，回傳 None 用替身原本的。"""
+def running(say=None, limit=None):
+    """離線的 Session，存檔隔離。run.lines 記下每次主動生成的時刻與訊息；say 指定台詞，回傳 None 用替身原本的。
+
+    limit 固定每次的拍數上限，給只測其他機制的測試用；不給就依互動意願與輪數。
+    """
     with (
         tempfile.TemporaryDirectory() as tmp,
         patch.object(history_store, "HISTORY_PATH", Path(tmp) / "chat.json"),
         patch.object(affect_store, "AFFECT_PATH", Path(tmp) / "affect.json"),
+        patch.object(line, "limit", (lambda *_: limit) if limit else line.limit),
     ):
         output = []
         run = Replay("S5", False, output.append)
@@ -43,6 +48,16 @@ def running(say=None):
 def spoken(run):
     """實際寫進歷史的主動台詞。"""
     return [m for m in run.session.state["conversation_history"] if "event" in m]
+
+
+async def beats_due(run):
+    """先讓編排跑完，回傳每一拍的到期時刻（假設前一句準時說出口）。"""
+    await run.until(run.now)
+    at, times = run.session.line.since, []
+    for beat in run.session.line.beats:
+        at += beat.after
+        times.append(at)
+    return times
 
 
 async def interrupt(run, stage, text, seconds):

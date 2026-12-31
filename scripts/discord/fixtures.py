@@ -9,6 +9,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
 with patch("dotenv.load_dotenv", return_value=False):
     from scripts.chat.support import ATTACK, FakeAppraiser
+    from scripts.runtime.support import beats_due as beats_due
     from scripts.runtime.support import running
 
 

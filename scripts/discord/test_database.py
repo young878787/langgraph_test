@@ -191,6 +191,22 @@ class Storage(unittest.TestCase):
         self.assertEqual(db.line, line.Line())
         db._close()
 
+    def test_old_line_ends_after_loading(self):
+        """V10：2026-12-31 的舊快照（已說 18 拍、還剩 3 拍）讀得進來，之後不再說舊的拍。"""
+        db = Database(self.url)
+        state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
+        beats = tuple(line.Beat(after, "看書") for after in (900, 1800, 2700))
+        story = line.Line(since=NOW, shown=NOW, step=18, turns=9, planned=True, asked=True, beats=beats)
+        old = json.loads(snapshot(state, rhythm, tracks, story))
+        del old["line"]["dropped"]
+        db.commit(json.dumps(old), NOW)
+        db._close()
+        db.open(BINDING, CONFIG, NOW)
+        self.assertEqual(db.line, story)
+        ended, reasons = line.tidy(db.line, NOW + 1, (23, 7), skip=True)
+        self.assertEqual((line.upcoming(ended), line.pending(ended), reasons), (None, None, ["舊的安排結束"]))
+        db._close()
+
     def test_reply_cut_off_drops_planned_beats(self):
         db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)

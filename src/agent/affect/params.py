@@ -44,3 +44,6 @@ SHARED_LOAD = 0.75  # 負荷達最高者的這個比例，就算一起造成破�
 
 RETURN_GAP = 3 * 3600.0
 RETURN_DELTAS = {"pleased": 1.0, "wants_continue_interaction": 1.0}
+
+TALK_TURNS = 9  # 本段聊到這麼多輪時，變化量加滿
+TALK_DELTAS = {"wants_continue_interaction": 0.5}
