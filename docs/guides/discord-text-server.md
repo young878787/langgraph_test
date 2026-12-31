@@ -1,6 +1,6 @@
 # Discord 本人私訊服務
 
-這是 Windows 上的單人文字服務。實際試聊、真人判讀、開機自動啟動及超過 72 小時的運行仍待驗證。先用前景模式驗收，通過後再安排常駐。入口與流程見[流程 O](../flows/cli-entrypoints.md)，設計理由見 [ADR 0012](../decisions/0012-discord-text.md) 與 [ADR 0014](../decisions/0014-discord-no-consent-gate.md)。
+這是單人文字服務。以下指令以 Windows 為例，Linux 主機的安裝與常駐見[部署手冊](deploy.md)。實際試聊、真人判讀、開機自動啟動及超過 72 小時的運行仍待驗證。先用前景模式驗收，通過後再安排常駐。入口與流程見[流程 O](../flows/cli-entrypoints.md)，設計理由見 [ADR 0012](../decisions/0012-discord-text.md) 與 [ADR 0014](../decisions/0014-discord-no-consent-gate.md)。
 
 ## 試聊前
 

@@ -1,0 +1,17 @@
+# 自架 GitHub Actions runner（label langgraph-deploy），只跑 .github/workflows/deploy.yml。
+# 一次性安裝，見 docs/guides/deploy.md；deploy.sh 不會改動或重啟它（會中斷自己的 job）。
+[Unit]
+Description=GitHub Actions runner for langgraph_test deploy
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/actions-runner-langgraph
+ExecStart=%h/actions-runner-langgraph/run.sh
+Restart=always
+RestartSec=10
+KillMode=process
+TimeoutStopSec=5min
+
+[Install]
+WantedBy=default.target

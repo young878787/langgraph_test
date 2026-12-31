@@ -1,0 +1,30 @@
+# Linux 部署
+
+部署主機以 systemd 使用者服務跑 [Discord 私訊服務](discord-text-server.md)（`rushia-discord.service`）。資料政策、本人操作與驗收以該手冊為準；手冊中的 PowerShell 指令與 Windows 工作排程器，在 Linux 上由本頁取代。
+
+## 第一次安裝
+
+1. 需要 `git`、`curl`、`uv`、已登入的 `gh`，並執行 `loginctl enable-linger`。
+2. `git clone` 到 `~/langgraph_test`，執行 `cp .env.example .env && chmod 600 .env`，填入金鑰。
+3. 執行 `deploy/deploy.sh`：建 `.venv`、裝依賴、下載模型、跑離線測試，填好 `DISCORD_BOT_TOKEN` 後會啟動服務。
+4. 安裝 runner：依 repo 的 Settings → Actions → Runners → New self-hosted runner 下載到 `~/actions-runner-langgraph`，`config.sh` 加 `--labels langgraph-deploy`，再把 `deploy/github-actions-runner-langgraph.service` 複製到 `~/.config/systemd/user/` 並 `systemctl --user enable --now` 它。
+
+## 更新
+
+- GitHub：Actions → Deploy → Run workflow（分支選 `main`）。
+- 主機上：`deploy/update.sh`。
+
+兩者都只快轉 `main`。部署目錄有未提交修改或不在 `main` 時停止。
+
+## 排錯
+
+```bash
+systemctl --user status rushia-discord
+journalctl --user -u rushia-discord -n 50
+tail -n 20 logs/runtime/discord.log
+systemctl --user stop rushia-discord      # 停止服務
+```
+
+## 公開 repo 與自架 runner
+
+repo 是公開的，自架 runner 在主機上以一般使用者身分執行。保持 Settings → Actions → General → Fork pull request workflows 為「Require approval for all external contributors」，**不要核准看不懂的 fork workflow**：fork 可以自行寫 `runs-on: self-hosted`。Actions 紀錄公開可讀。
