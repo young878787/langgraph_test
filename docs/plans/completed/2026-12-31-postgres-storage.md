@@ -1,6 +1,6 @@
 # Discord 資料改存 PostgreSQL，以 Alembic 管理結構
 
-狀態：**進行中**：已正式切換到 PostgreSQL，待人工驗收（§3.3）與提交。決策見 [ADR 0015](../../decisions/0015-postgres-storage.md)。使用者 2026-12-31 確認：只搬 Discord、遠端用 SSH 通道、直接在 `main` 開發並先停 bot、資料庫密碼放 `.env`、資料庫與帳號都命名為 `langgraph_test`。
+狀態：**已結案（2026-12-31）**：Discord 資料已切換到 PostgreSQL，結構由 Alembic 管理，一次性匯入腳本已移除。決策見 [ADR 0015](../../decisions/0015-postgres-storage.md)。使用者 2026-12-31 確認：只搬 Discord、遠端用 SSH 通道、直接在 `main` 開發並先停 bot、資料庫密碼放 `.env`、資料庫與帳號都命名為 `langgraph_test`。
 
 ## 0. 問題
 
@@ -167,7 +167,11 @@
 | R2、R4 | `deploy.sh` 一次跑完：22 支測試通過，服務已連上 Discord，重啟 0 次 |
 | R3 | profile 1、seen 9、turns 33、parts 33 逐列比對相同，下一個 id 為 34 |
 
-尚未驗證：§3.3 人工驗收，以及切換後第一則真實對話的寫入。§1 標「實測」的數字來自暫存目錄的獨立叢集。
+| 切換後寫入 | 第 34 筆（主動開口）已送達並結算，編號接續 33 |
+
+上表為移除匯入腳本前的結果。結案時 `test_postgres.py` 一併移除匯入與舊檔檢查的 3 項，剩 10 項。
+
+尚未驗證：H1 記憶延續與 H2 遠端連入沒有使用者的明確回報；使用者 2026-12-31 指示結案。H3 舊檔 `chat.sqlite3.imported` 仍保留在主機，等使用者決定是否刪除。§1 標「實測」的數字來自暫存目錄的獨立叢集。
 
 ## 6. 已確認（均採建議）
 

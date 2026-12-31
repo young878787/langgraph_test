@@ -2,7 +2,7 @@
 
 - 狀態：採用（修改 [0012](0012-discord-text.md) 第 3 條的 SQLite）
 - 日期：2026-12-31
-- 來源：[計畫書](../plans/active/2026-12-31-postgres-storage.md) §1；使用者 2026-12-31 的決定
+- 來源：[計畫書](../plans/completed/2026-12-31-postgres-storage.md) §1；使用者 2026-12-31 的決定
 
 ## 背景
 

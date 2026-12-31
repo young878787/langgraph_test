@@ -21,7 +21,6 @@ from agent import postgres
 
 BACKUPS = ROOT / "data" / "backup"
 LOG = ROOT / "logs" / "runtime" / "migrate.log"
-LEGACY = ROOT / "data" / "discord" / "chat.sqlite3"
 KEEP = 3
 
 
@@ -62,9 +61,6 @@ def migrate(url, halt, folder=BACKUPS):
 
 
 def main(unit):
-    if LEGACY.exists():
-        print("::error::data/discord/chat.sqlite3 還沒匯入，先執行 scripts/import_sqlite.py")
-        return 1
     load_dotenv(ROOT / ".env")
     try:
         print(migrate(os.environ["DATABASE_URL"], lambda: stop(unit)))

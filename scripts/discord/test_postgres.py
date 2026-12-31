@@ -1,8 +1,6 @@
-"""單一寫入者、結構版本、部署遷移與 SQLite 匯入。"""
+"""單一寫入者、結構版本與部署遷移。"""
 import asyncio
-import json
 import os
-import sqlite3
 import stat
 import subprocess
 import sys
@@ -24,30 +22,11 @@ from agent.discord_bot.database import Database, Receipt, snapshot, storable
 from agent.discord_bot.inbox import Inbox
 
 sys.path.insert(0, str(ROOT / "scripts"))
-import import_sqlite
 import migrate
 
 NOW = 1800000000.123456
 BINDING = (11, 22, 33)
 CONFIG = AgentConfig(backend="mock")
-
-# 2026-12-31 前的 SQLite 結構，與正式舊檔相同。
-OLD = """
-CREATE TABLE profile (
-    id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, revoked TEXT NOT NULL, binding TEXT NOT NULL, clean INTEGER NOT NULL,
-    consent TEXT NOT NULL CHECK(consent IN ('off','on','quiet')), snapshot TEXT NOT NULL
-);
-CREATE TABLE seen (message TEXT PRIMARY KEY, at REAL NOT NULL);
-CREATE TABLE turns (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, at REAL NOT NULL,
-    message TEXT UNIQUE, content TEXT, generation TEXT, delivery TEXT, outcome TEXT,
-    visible INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0, recovery TEXT
-);
-CREATE TABLE parts (
-    turn INTEGER REFERENCES turns ON DELETE CASCADE, seq INTEGER, nonce TEXT UNIQUE,
-    message TEXT UNIQUE, content TEXT, at REAL, PRIMARY KEY(turn,seq)
-);
-"""
 
 
 class Writer(unittest.TestCase):
@@ -179,7 +158,7 @@ class Deploy(unittest.TestCase):
         self.scripts("SELECT 'private-marker'::int")
         screen = StringIO()
         with patch.multiple(migrate, LOG=self.folder / "migrate.log", BACKUPS=self.folder / "backup",
-                            LEGACY=self.folder / "none", stop=self.halt), \
+                            stop=self.halt), \
                 patch.dict(os.environ, DATABASE_URL=url), redirect_stdout(screen):
             self.assertEqual(migrate.main("unit"), 1)
         self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0001")
@@ -196,51 +175,6 @@ class Deploy(unittest.TestCase):
                 self.run_on(url)
             self.assertIn("lock timeout", str(caught.exception))
         self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0001")
-
-    def test_legacy_file_blocks_deploy(self):
-        legacy = self.folder / "chat.sqlite3"
-        legacy.touch()
-        with patch.object(migrate, "LEGACY", legacy), redirect_stdout(StringIO()):
-            self.assertEqual(migrate.main("unit"), 1)
-
-
-class Import(unittest.TestCase):
-    def setUp(self):
-        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "chat.sqlite3"
-        self.url = cluster.database()
-        from agent.events import life
-        from agent.graph import new_state
-        self.saved = snapshot(new_state(CONFIG, NOW), life.Life(), [])
-        with sqlite3.connect(self.path) as db:
-            db.executescript(OLD)
-            db.execute("INSERT INTO profile VALUES(1,1,'99',?,0,'quiet',?)", (json.dumps(BINDING), self.saved))
-            db.execute("INSERT INTO seen VALUES('100',?)", (NOW,))
-            db.execute("INSERT INTO turns VALUES(32,'reply',?,'100','嗨','ok','ok','ok',1,1,NULL)", (NOW,))
-            db.execute("INSERT INTO parts VALUES(32,0,'n','101','好。',?)", (NOW + 1,))
-        db.close()
-
-    def test_same_content_and_next_id(self):
-        import_sqlite.load(self.url, import_sqlite.source(self.path))
-        db = Database(self.url)
-        try:
-            state, _, _, seen, outcome = db.open(BINDING, CONFIG, NOW)
-            self.assertEqual(state["conversation_history"], [
-                dict(role="user", content="嗨", pending_at=NOW), dict(role="assistant", content="好。")])
-            self.assertEqual((seen, outcome, db.paused), ({"100": NOW}, "ok", True))
-            self.assertEqual(db.receive("200", NOW, "下一則"), 33)
-        finally:
-            asyncio.run(db.close())
-        with self.assertRaisesRegex(ValueError, "已有資料"):
-            import_sqlite.load(self.url, import_sqlite.source(self.path))
-
-    def test_mismatch_rolls_back(self):
-        tables = import_sqlite.source(self.path)
-        with psycopg.connect(self.url) as db:
-            db.execute("ALTER TABLE seen ALTER at TYPE real")
-        with self.assertRaisesRegex(ValueError, "比對不符"):
-            import_sqlite.load(self.url, tables)
-        with psycopg.connect(self.url) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM profile").fetchone()[0], 0)
 
 
 if __name__ == "__main__":
