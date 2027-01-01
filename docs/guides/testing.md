@@ -8,7 +8,7 @@
 - 回歸時逐支執行 `scripts/test_*.py`、`scripts/chat/test_*.py`、`scripts/voice/test_*.py`、`scripts/affect/test_*.py`，2026-12-27 起沒有已知失敗。`scripts/test_memory_changes.py` 已改為短期上下文測試，檔頭逐項對應舊的摘要案例。保留有意變更的前後差異及理由。lint 不替代行為測試，CI 也不執行行為測試。
 - 改情緒參數、公式或詞卡時，跑 `scripts/affect/test_engine.py` 與 `test_prompt.py`，180 秒恢復上限與長劇本預期不得放寬；換情緒模型另跑 `test_appraisal.py`，並用 `scripts/affect/trace_script.py` 重看長劇本。
 - 真實 LLM 不進自動測試，用 [`scripts/replay_pipeline.py --with-response`](../flows/replay-pipeline.md) 執行：`--scenario long --repeat 2` 量首字延遲，`--scenario crisis` 列出危機語句的回覆供使用者逐則確認（契約 A1）。同時送出多個請求會讓每個變慢，量延遲時要單獨跑。
-- 改編排提示詞或主動發話時，另跑 `scripts/runtime/check_line.py` 的 `plan`（編排與台詞的硬檢查）、`judge`（與舊版比較的模型判讀）、`promise`（承諾判讀）與 `reply`（取消編排後的首字），通過標準見 [ADR 0016](../decisions/0016-short-line-ends.md) 的計畫書。
+- 改編排提示詞或主動發話時，另跑 `scripts/runtime/check_line.py` 的 `mix`（編排與台詞的混合題）與 `flow`（寫進資料庫的整條流程），跑之前先用 `--dry` 看預估次數。同一份提示詞配同一題最多送 2 次，累計 200 次就停止，紀錄在 `logs/acceptance/db-schedule/requests.jsonl`；停下後先由使用者決定是否繼續。通過標準見 [ADR 0017](../decisions/0017-schedule-in-database.md) 的計畫書。
 
 ## Discord 離線驗證
 
