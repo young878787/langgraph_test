@@ -210,14 +210,14 @@ class Session:
         now = self.clock() if now is None else now
         self.life = life.schedule(self.life, now, *self.hours, self.rng, **how)
 
-    def drop(self, reason=""):
+    def drop(self, reason):
         """放棄準備中或已備好的台詞，安排照舊。"""
         if self.target or self.planning:
             self.record(reason)
         self.target = self.ready = None
         self.planning = False
 
-    def discard(self, reason=""):
+    def discard(self, reason):
         """連同還沒說的拍一起作廢；她答應過的時間留著。被放棄的聯絡另選時間，不會立刻重新生成。"""
         contact = self.target and self.target[0] == "life.contact_due"
         self.drop(reason)

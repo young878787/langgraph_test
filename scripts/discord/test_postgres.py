@@ -1,5 +1,6 @@
 """單一寫入者、結構版本與部署遷移。"""
 import asyncio
+import json
 import os
 import stat
 import subprocess
@@ -13,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import cluster
 import psycopg
+from alembic import command
 from fixtures import ROOT
 
 from agent import postgres
@@ -20,6 +22,8 @@ from agent.config import AgentConfig
 from agent.discord_bot import gateway
 from agent.discord_bot.database import Database, Receipt, snapshot, storable
 from agent.discord_bot.inbox import Inbox
+from agent.events.life import Life
+from agent.graph import new_state
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import migrate
@@ -100,13 +104,13 @@ class Deploy(unittest.TestCase):
         self.halt = Mock()
 
     def scripts(self, body):
-        """在暫存目錄放一份多了 0002 的遷移。"""
+        """在暫存目錄放一份多了 0003 的遷移。"""
         folder = self.folder / "migrations"
         (folder / "versions").mkdir(parents=True)
-        for file in ("env.py", "versions/0001_initial.py"):
+        for file in ("env.py", "versions/0001_initial.py", "versions/0002_schedule.py"):
             (folder / file).write_bytes((ROOT / "migrations" / file).read_bytes())
-        (folder / "versions" / "0002_next.py").write_text(
-            f'from alembic import op\nrevision = "0002"\ndown_revision = "0001"\n\n\n'
+        (folder / "versions" / "0003_next.py").write_text(
+            f'from alembic import op\nrevision = "0003"\ndown_revision = "0002"\n\n\n'
             f'def upgrade():\n    op.execute("CREATE TABLE extra(id int)")\n    op.execute("{body}")\n')
         real = postgres.alembic
 
@@ -142,9 +146,9 @@ class Deploy(unittest.TestCase):
         old = self.folder / "backup"
         old.mkdir()
         for day in range(1, 5):
-            (old / f"2026010{day}T000000Z-0001.dump").touch()
+            (old / f"2026010{day}T000000Z-0002.dump").touch()
         self.run_on(url)
-        self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0002")
+        self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0003")
         files = sorted(old.iterdir())
         self.assertEqual(len(files), 3)
         self.assertEqual(stat.S_IMODE(files[-1].stat().st_mode), 0o600)
@@ -161,7 +165,7 @@ class Deploy(unittest.TestCase):
                             stop=self.halt), \
                 patch.dict(os.environ, DATABASE_URL=url), redirect_stdout(screen):
             self.assertEqual(migrate.main("unit"), 1)
-        self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0001")
+        self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0002")
         self.assertIsNone(self.ask(url, "SELECT to_regclass('extra')"))
         self.assertNotIn("private-marker", screen.getvalue())
         self.assertIn("private-marker", (self.folder / "migrate.log").read_text(encoding="utf-8"))
@@ -174,7 +178,71 @@ class Deploy(unittest.TestCase):
             with patch.object(postgres, "lock", Writer.impatient), self.assertRaises(Exception) as caught:
                 self.run_on(url)
             self.assertIn("lock timeout", str(caught.exception))
-        self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0001")
+        self.assertEqual(self.ask(url, "SELECT version_num FROM alembic_version"), "0002")
+
+
+def old_snapshot(rhythm, **story):
+    """0001 時期的快照：拍記的是離上一句幾秒，承諾與長聯絡都在裡面。"""
+    state = new_state(CONFIG, NOW)
+    saved = json.loads(snapshot(state, Life(last_interaction=NOW, **rhythm), []))
+    saved["life"]["contact"] = rhythm.get("contact")
+    saved["line"] = dict(since=None, shown=NOW, step=0, turns=3, planned=True, failed=0, asked=False, thread="看書",
+                         doing="", beats=[], promises=[], said=[], dropped=[dict(after=45, do="舊的", note="")])
+    saved["line"].update(story)
+    return json.dumps(saved)
+
+
+class Schedule(unittest.TestCase):
+    """V6：0001 的安排搬進 actions，時刻不變；升級前的備份還原得回來。"""
+
+    BEATS = [dict(after=97, do="說書", note="露西亞翻書"), dict(after=301, do="說貓", note="")]
+    PROMISE = dict(what="叫醒", quote="十分鐘後叫你。", said_at=NOW - 3, due=NOW + 597, note="")
+    CASES = {
+        "有拍": (dict(contact=NOW + 20000.25), dict(since=NOW, beats=BEATS)),
+        "有承諾": (dict(contact=NOW + 20000.25), dict(promises=[PROMISE])),
+        "只有長聯絡": (dict(contact=NOW + 20000.25), {}),
+        "全空": (dict(unanswered=3), {}),
+    }
+
+    def old_database(self, saved):
+        url = cluster.database(empty=True)
+        command.upgrade(postgres.alembic(url), "0001")
+        with psycopg.connect(url) as db:
+            db.execute("INSERT INTO profile VALUES(1,false,%s,%s)", (json.dumps(BINDING), saved))
+            db.execute("INSERT INTO turns(kind,at,message,content,outcome,visible) VALUES('reply',%s,'1','嗨','ok',true)",
+                       (NOW,))
+            db.execute("INSERT INTO parts VALUES(1,0,'n','2','嗯。',%s)", (NOW,))
+            db.execute("INSERT INTO seen VALUES('1',%s)", (NOW,))
+        return url
+
+    def rows(self, url, *tables):
+        with psycopg.connect(url) as db:
+            return [db.execute(f"SELECT t::text FROM {table} t ORDER BY 1").fetchall() for table in tables]
+
+    def test_schedule_moves_and_backup_restores(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        old = ("profile", "turns", "parts", "seen")
+        for name, (rhythm, story) in self.CASES.items():
+            with self.subTest(name):
+                url = self.old_database(old_snapshot(rhythm, **story))
+                before = self.rows(url, *old, "alembic_version")
+                migrate.migrate(url, Mock(), folder / name)
+                self.assertEqual(self.rows(url, *old), before[:-1])
+                db = Database(url)
+                _, life, *_ = db.open(BINDING, CONFIG, NOW + 5)
+                self.assertEqual(life.contact, rhythm.get("contact"))
+                self.assertEqual([b.due for b in db.line.beats], [NOW + 97, NOW + 97 + 301] * bool(story.get("beats")))
+                self.assertEqual([p.due for p in db.line.promises], [p["due"] for p in story.get("promises", ())])
+                self.assertEqual(db.line.dropped, ("舊的",))
+                db._close()
+                back = cluster.database(empty=True)
+                (dump,) = (folder / name).iterdir()
+                subprocess.run([cluster.programs() / "pg_restore", "--no-owner", f"--dbname={back}", dump],
+                               check=True, timeout=60, capture_output=True)
+                self.assertEqual(self.rows(back, *old, "alembic_version"), before)
+                self.assertEqual(before[-1], [("(0001)",)])
+                with psycopg.connect(back) as db:
+                    self.assertIsNone(db.execute("SELECT to_regclass('actions')").fetchone()[0])
 
 
 if __name__ == "__main__":

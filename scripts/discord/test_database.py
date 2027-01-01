@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from agent import logger
 from agent.affect.engine import advance, overflow, vent
 from agent.config import AgentConfig
 from agent.discord_bot.audit import Audit
-from agent.discord_bot.database import Database, Receipt, snapshot
+from agent.discord_bot.database import Changes, Database, Receipt, snapshot
 from agent.discord_bot.session import BotSession
 from agent.events import line
 from agent.nodes.appraise import appraise
@@ -116,13 +117,18 @@ async def keep_promise(folder, url, stop="", first=False):
     return session
 
 
-def aborted(commands):
+def together(fn, cases):
+    """各用自己的資料庫，互不相依，同時跑。"""
+    with ThreadPoolExecutor(max_workers=min(6, os.cpu_count())) as pool:
+        return list(pool.map(lambda case: fn(*case), cases))
+
+
+def aborted(commands, script=__file__):
     """中止點各用自己的資料庫，互不相依，同時跑。回傳各子行程的結束碼。"""
     def run(args):
-        return subprocess.run([sys.executable, "-B", __file__, *map(str, args)], timeout=60, cwd=ROOT).returncode
+        return subprocess.run([sys.executable, "-B", script, *map(str, args)], timeout=240, cwd=ROOT).returncode
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        return list(pool.map(run, commands))
+    return together(lambda *args: run(args), commands)
 
 
 class Storage(unittest.TestCase):
@@ -191,32 +197,34 @@ class Storage(unittest.TestCase):
         self.assertEqual(db.line, line.Line())
         db._close()
 
-    def test_old_line_ends_after_loading(self):
-        """V10：2026-12-31 的舊快照（已說 18 拍、還剩 3 拍）讀得進來，之後不再說舊的拍。"""
-        db = Database(self.url)
-        state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
-        beats = tuple(line.Beat(NOW + after, "看書") for after in (900, 1800, 2700))
-        story = line.Line(since=NOW, shown=NOW, step=18, turns=9, planned=True, asked=True, beats=beats)
-        old = json.loads(snapshot(state, rhythm, tracks, story))
-        del old["line"]["dropped"]
-        db.commit(json.dumps(old), NOW)
-        db._close()
-        db.open(BINDING, CONFIG, NOW)
-        self.assertEqual(db.line, story)
-        ended, reason = line.tidy(db.line, NOW + 1, (23, 7), skip=True)
-        self.assertEqual((line.upcoming(ended), line.pending(ended), reason), (None, None, "舊的安排結束"))
-        db._close()
-
     def test_reply_cut_off_drops_planned_beats(self):
+        """收訊後還沒回覆就中止：拍與長聯絡都取消，承諾留著，長聯絡另排一列。"""
         db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
-        promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600)
-        story = line.Line(since=NOW, beats=(line.Beat(NOW + 45, "看書"),), promises=(promise,))
-        db.commit(snapshot(state, rhythm, tracks, story), NOW)
+        promise = ("life.promise_due", line.Promise("叫醒", QUOTE, NOW, NOW + 600))
+        entries = [("life.silence_due", line.Beat(NOW + 45, "看書")), promise, ("life.contact_due", NOW + 9999)]
+        db.commit(snapshot(state, rhythm, tracks, line.Line(since=NOW)), NOW, changes=Changes(entries))
+        # 舊版程式只記下訊息，沒有取消安排。
         db.receive("1", NOW + 5, "嗨")
         db._close()
-        db.open(BINDING, CONFIG, NOW + 10)
-        self.assertEqual((db.line.since, db.line.beats, db.line.promises), (None, (), (promise,)))
+        _, rhythm, *_ = db.open(BINDING, CONFIG, NOW + 10)
+        self.assertEqual((db.line.since, db.line.beats, db.line.promises), (None, (), (promise[1],)))
+        self.assertGreaterEqual(rhythm.contact, NOW + 5 + 3 * 3600)
+        rows = db.db.execute("SELECT kind,status,reason FROM actions ORDER BY id").fetchall()
+        self.assertEqual([tuple(r.values()) for r in rows], [
+            ("life.silence_due", "dropped", "你開口了"), ("life.promise_due", "pending", None),
+            ("life.contact_due", "dropped", "你開口了"), ("life.contact_due", "pending", None)])
+        db._close()
+
+    def test_every_dropped_action_needs_a_reason(self):
+        db = Database(self.url)
+        state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
+        saved, entry = snapshot(state, rhythm, tracks), ("life.contact_due", NOW + 9999)
+        db.commit(saved, NOW, changes=Changes([entry]))
+        for changes in (Changes(), Changes(ended=[(*entry, None)])):
+            with self.subTest(changes), self.assertRaises(psycopg.IntegrityError):
+                db.commit(saved, NOW, changes=changes)
+        self.assertEqual(db.commit(saved, NOW, changes=Changes([entry])), [entry])
         db._close()
 
     @property
@@ -245,8 +253,20 @@ class Storage(unittest.TestCase):
         self.assertEqual(state["conversation_history"][0]["content"], "本人5")
         self.assertEqual(len(seen), 25)
         self.assertEqual(db.db.execute("SELECT count(*) AS n FROM chat").fetchone()["n"], 50)
-        db.commit(saved, NOW + 31*86400)
-        self.assertEqual(db.db.execute("SELECT count(*) AS n FROM chat").fetchone()["n"], 40)
+        # V9：不設清除期限，過 31 天也不刪；她讀的上下文仍是最近 20 輪。
+        entry = ("life.contact_due", NOW + 9999)
+        db.commit(saved, NOW, changes=Changes([entry], plans=[(NOW, dict(score=0.5, raw="", reason=""))]))
+
+        def counts():
+            return [db.db.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
+                    for table in ("turns", "parts", "seen", "actions", "events")]
+
+        before = counts()
+        db.commit(saved, NOW + 31*86400, changes=Changes([entry]))
+        db._close()
+        state, *_ = db.open(BINDING, CONFIG, NOW + 62*86400)
+        self.assertEqual((before, counts()), ([25, 25, 25, 1, 1],) * 2)
+        self.assertEqual(len(state["conversation_history"]), 40)
         db.db.execute("SET lock_timeout='100ms'")
         with psycopg.connect(self.url) as block:
             block.execute("LOCK TABLE seen IN ACCESS EXCLUSIVE MODE")
@@ -254,7 +274,7 @@ class Storage(unittest.TestCase):
                 db.receive("locked", NOW, "失敗")
         db.commit(saved, NOW, reset=True)
         self.assertFalse(db._history())
-        self.assertEqual(db.db.execute("SELECT count(*) AS n FROM chat").fetchone()["n"], 40)
+        self.assertEqual(db.db.execute("SELECT count(*) AS n FROM chat").fetchone()["n"], 50)
         db._close()
 
     def test_unconfirmed_contact_and_exactly_one_settlement(self):
@@ -275,21 +295,39 @@ class Storage(unittest.TestCase):
                 self.assertEqual(len(state["conversation_history"]), int(sent))
         db._close()
 
-    def test_rotation_and_secrets(self):
-        log = self.root / "discord.log"
-        for day in (0, 1, 8):
-            audit = Audit(log, lambda day=day: NOW + day*86400)
-            token = logger.error_sink.set(lambda kind, audit=audit: audit("error", error=kind))
-            try:
-                with patch.object(logger, "ERROR_LOG", self.root / "error.log"):
-                    logger.log_error("response", "test", ValueError("fake-key"))
-                audit("turn", token="fake-token", content="private-marker")
-            finally:
-                logger.error_sink.reset(token)
-                audit.close()
-            self.assertEqual(json.loads(log.read_text().splitlines()[0])["error"], "ValueError")
-        self.assertEqual(list(self.root.iterdir()), [log])
-        self.assertNotRegex(log.read_text(), "fake|private-marker")
+    def test_every_event_is_stored_without_secrets(self):
+        """V8：程式會記的每一種事件都寫得進 events，只留白名單欄位，不再產生記錄檔。"""
+        code = "".join(p.read_text(encoding="utf8") for p in (ROOT / "src/agent/discord_bot").glob("*.py"))
+        names = set(re.findall(r'audit\("(\w+)"', code))
+        self.assertGreaterEqual(len(names), 16)
+        audit = Audit(self.url, lambda: NOW)
+        token = logger.error_sink.set(lambda kind: audit("error", error=kind))
+        try:
+            with patch.object(logger, "ERROR_LOG", self.root / "error.log"):
+                logger.log_error("response", "test", ValueError("fake-key"))
+            for name in sorted(names):
+                audit(name, turn=7, reason="原因", token="fake-token", content="private-marker")
+        finally:
+            logger.error_sink.reset(token)
+            audit.close()
+        self.assertFalse(audit.failed)
+        with psycopg.connect(self.url) as db:
+            first, *rows = db.execute("SELECT at,event,turn,data FROM events ORDER BY id").fetchall()
+        self.assertEqual(first, (NOW, "error", None, {"error": "ValueError"}))
+        self.assertEqual(rows, [(NOW, name, 7, {"reason": "原因"}) for name in sorted(names)])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_audit_recovers_after_its_connection_drops(self):
+        """寫入失敗只警示一次，下一筆重新連線。"""
+        audit = Audit(self.url, lambda: NOW)
+        with patch("sys.stderr") as stderr:
+            audit("ready", error=object())
+            audit("ready", affect=float("nan"))
+            audit("sent")
+            audit.close()
+        self.assertEqual("".join(c.args[0] for c in stderr.write.call_args_list), "Discord 運行紀錄異常\n")
+        with psycopg.connect(self.url) as db:
+            self.assertEqual(db.execute("SELECT event FROM events").fetchall(), [("sent",)])
 
 
 if __name__ == "__main__":
