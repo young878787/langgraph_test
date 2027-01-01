@@ -16,7 +16,7 @@ Discord 沿用下表。Gateway 首次就緒及重連完成才發 user_returned�
 | dialogue.reply_failed | 回覆 partial 或 failed | 只留已送部分 | 寫入錯誤 | text, proactive | test_loop.py |
 | dialogue.user_left | 離開或斷線 | 暫停開口，安排保留 | 挽留 | 無 | test_loop.py |
 | dialogue.user_returned | 啟動或重連 | 重算到期，逾期的拍跳過 | 補發過期的拍 | 無 | test_contact.py |
-| life.silence_due | 情境線的下一拍到期 | 沿著情境說一句，step 是第幾拍，最多 3；最後一拍結算後短線結束 | 編排失敗、選擇安靜、要求安靜或等承諾時說話；補上對話沒有的細節 | step | test_silence.py, test_line.py |
+| life.silence_due | 情境線的下一拍到期 | 沿著情境說一句，step 是第幾拍，最多 3；最後一拍結算後短線結束 | 編排失敗、選擇安靜、對方很忙、要求安靜或等承諾時說話；補上對話沒有的細節 | step | test_silence.py, test_line.py |
 | life.promise_due | 她自己說好的時間到了 | 回來接話，送出前先記下，說完短線結束 | 重說、睡覺時說、補說 15 分鐘前的 | 無 | test_line.py |
 | life.contact_due | 情境線結束後，長間隔計時到期 | 主動聯絡 | 睡覺時備台詞或開口 | 無 | test_contact.py |
 | life.track_due | 事項已可問 | 提供素材 | 單獨發話或重問 | 無 | test_tracking.py |

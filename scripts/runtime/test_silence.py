@@ -11,6 +11,7 @@ from agent.perception import rushia_appraisal
 from agent.runtime import loop
 from agent.scenarios import CASES
 from agent.runtime.replay import START, fixture, replay
+from agent.tracking.organize import request
 
 sys.path.insert(0, str(ROOT))
 from scripts.chat.support import FakeAppraiser
@@ -42,9 +43,9 @@ class Silence(unittest.TestCase):
             recent.append(choice)
 
 
-class Limit(unittest.IsolatedAsyncioTestCase):
-    async def test_longer_talk_raises_the_limit(self):
-        """V8：模型輸出不變時，聊得越久上限越高；被說安靜後從 1 拍重新開始。"""
+class Score(unittest.IsolatedAsyncioTestCase):
+    async def test_planner_sees_the_score(self):
+        """V2：編排拿到消退後的互動意願，聊得越久越高；分數不進聊天與台詞的提示詞。"""
         with patch.object(rushia_appraisal, "shared_appraiser", FakeAppraiser), running() as run:
             asks, wants = [], []
 
@@ -57,18 +58,17 @@ class Limit(unittest.IsolatedAsyncioTestCase):
                 await run.session.handle(f"第{i}句")
                 await run.until(run.now + 1)
                 wants.append(run.session.state["affect"].now[WANTS])
-            limits = [ask.limit for ask in asks]
-            self.assertEqual((limits[0], limits[-1]), (1, 3))
-            self.assertEqual(limits, sorted(limits))
-            self.assertEqual(wants, sorted(wants))
+            scores = [ask.wants for ask in asks]
+            self.assertEqual(scores, [round(w, 2) for w in wants])
+            self.assertEqual(scores, sorted(scores))
+            self.assertLess(scores[0], scores[-1])
             self.assertEqual(asks[1].talk[:2], (("對方", "第0句"), ("露西亞", run.answers[0][1]["response"])))
             self.assertEqual(len(asks[-1].talk), loop.TALK)
-            for text in (CASES["S5"][-1], "又回來了"):
-                await run.session.handle(text)
-                await run.until(run.now + 1)
-            self.assertEqual(asks[-1].limit, 1)
-            for _, result in run.answers:
-                self.assertNotRegex(result["thought"] + str(result["memory"]), r"0\.\d")
+            self.assertIn(f'"互動意願": {scores[-1]}', request(asks[-1])[1]["content"])
+            await run.until(run.now + 200)
+            self.assertTrue(run.lines)
+            for text in (*(str(r["thought"]) + str(r["memory"]) for _, r in run.answers), str(run.lines)):
+                self.assertNotRegex(text, r"互動意願|0\.\d")
 
 
 class Failure(unittest.IsolatedAsyncioTestCase):
@@ -107,7 +107,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
             def say(messages, reply=reply):
                 return None if messages[-1]["content"].startswith(MARK) else reply
 
-            with self.subTest(reply), running(say, limit=3) as run:
+            with self.subTest(reply), running(say, beats=3) as run:
                 await run.session.handle("嗨")
                 times = await beats_due(run)
                 self.assertEqual(len(times), 3)
@@ -150,11 +150,11 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(run.session.decisions[-1], (at, "生成失敗"))
 
     async def test_feelings_at_due_time(self):
-        with running(limit=3) as run, patch.object(loop, "advance", wraps=advance) as feel:
+        with running(beats=3) as run, patch.object(loop, "advance", wraps=advance) as feel:
             await run.session.handle("嗨")
             times = await beats_due(run)
             await run.until(times[-1])
-            self.assertEqual([c.args[1] for c in feel.call_args_list], times)
+            self.assertEqual([c.args[1] for c in feel.call_args_list], [START, *times])
 
     async def talk(self, run, lines):
         for text in lines:
@@ -181,7 +181,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
                     return None
                 return "這樣喔，然後呢？" if question else "我在看小說。"
 
-            with self.subTest(turns=len(texts)), running(say, limit=3) as run:
+            with self.subTest(turns=len(texts)), running(say, beats=3) as run:
                 lines = await self.talk(run, texts)
                 self.assertEqual(len(lines), 3)
                 for guidance, messages in lines:
@@ -200,7 +200,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
             return "那部電影我也想看。"
 
         for fn in (None, say):
-            with self.subTest(blocked_first=bool(fn)), running(fn, limit=3) as run:
+            with self.subTest(blocked_first=bool(fn)), running(fn, beats=3) as run:
                 lines = await self.talk(run, CASES["S4"])
                 self.assertEqual(run.session.tracks[0]["status"], "blocked")
                 self.assertEqual(len(lines), 3)
@@ -210,7 +210,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse([m for m in messages[1:-1] if m["role"] == "user"])
 
     async def test_material_due_track(self):
-        with running(limit=3) as run:
+        with running(beats=3) as run:
             run.session.tracks = [
                 dict(
                     what="牙醫",
@@ -236,7 +236,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
             (lambda s: s.tracks[0].update(asked_at=START), "追蹤事項已不能問"),
             (lambda s: s.tracks.clear(), "追蹤事項已不能問"),
         ):
-            with self.subTest(reason), running(limit=3) as run:
+            with self.subTest(reason), running(beats=3) as run:
                 await run.session.handle(CASES["L1"][0])
                 first, second, third = await beats_due(run)
                 await run.until(first)
@@ -273,7 +273,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
                     # 只有第一拍問過對方，後面的拍才會被擋。
                     return "這關好玩嗎？" if not index else f"換第{index}件事說說看。"
 
-                with self.subTest(text=text, step=step), running(say, limit=3) as run:
+                with self.subTest(text=text, step=step), running(say, beats=3) as run:
                     await run.session.handle("嗨")
                     await run.until((await beats_due(run))[-1])
                     blocked = text == bad
@@ -292,7 +292,7 @@ class Prepared(unittest.IsolatedAsyncioTestCase):
         def say(messages):
             return f"第{len(run.lines)}次問你，在幹嘛？"
 
-        with running(limit=3) as run:
+        with running(beats=3) as run:
             stream = run.provider.stream
 
             def asking(messages, *args):

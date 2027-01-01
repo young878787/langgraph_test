@@ -1,6 +1,6 @@
 import asyncio
 import hashlib
-import json
+import itertools
 import os
 import sys
 import tempfile
@@ -26,8 +26,8 @@ from agent.discord_bot.database import Database, Receipt
 from agent.discord_bot.gateway import Gateway, exclusive, settings
 from agent.discord_bot.inbox import Inbox
 from agent.discord_bot.session import BotSession
-from agent.events import line
 from agent.perception.rushia_appraisal import Appraiser
+from agent.runtime import replay
 from agent.runtime.replay import Replies, START, fixture
 
 BINDING = (11, 22, 33)
@@ -70,6 +70,8 @@ class FakeSender:
 class Service(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.before = hashes()
+        # 替身每次只排一拍。
+        self.enterContext(patch.object(replay, "SLOTS", ("short",)))
         self.now = START
         self.sender = FakeSender()
         self.provider = Replies()
@@ -130,7 +132,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
     async def test_proactive_reason_and_asked_once_after_restart(self):
         self.s.tracks = [dict(what="追蹤",status="open",quote="好",said_at=START-5,
                               ask_after=START-1,asked_at=None)]
-        self.s.life = replace(self.s.life, contact=self.now)
+        self.contact_at(self.now)
         await self.s.prepare()
         await self.s.deliver()
         self.assertEqual(self.s.tracks[0]["asked_at"],START)
@@ -165,6 +167,27 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.push(4,"第二輪")
         await self.drain()
         self.assertEqual(self.s.outcome,"ok")
+
+    async def test_events_are_stored_and_a_broken_log_does_not_stop_chat(self):
+        """V8：運行紀錄寫進 events；寫不進去時對話照常。"""
+        bad = cluster.database(empty=True)
+        for key, url, failed in ((3, self.url, False), (4, bad, True)):
+            audit = Audit(url, lambda: self.now)
+            self.s.audit = lambda event, audit=audit, **kw: (self.metrics.append((event, kw)), audit(event, **kw))
+            self.metrics.clear()
+            self.push(key, "嗨")
+            with patch("sys.stderr"):
+                await self.drain()
+                await self.advance(2)
+                await self.s.flush()
+                await asyncio.to_thread(audit.close)
+            self.assertEqual((self.s.outcome, audit.failed), ("ok", failed))
+        with psycopg.connect(self.url) as db:
+            stored = [name for name, in db.execute("SELECT event FROM events ORDER BY id").fetchall()]
+            score, raw = db.execute("SELECT data->>'score',data->>'raw' FROM events WHERE event='plan' LIMIT 1").fetchone()
+        self.assertTrue({"received", "first_receipt", "sent", "settled", "completed", "plan"} <= set(stored))
+        self.assertEqual((0 <= float(score) <= 1, stored.count("plan")), (True, 2))
+        self.assertIsNotNone(raw)
 
     async def test_filters(self):
         for i, kw in enumerate([dict(author=12),dict(author=22),dict(bot=True),dict(webhook_id=42),
@@ -294,8 +317,14 @@ class Service(unittest.IsolatedAsyncioTestCase):
         await self.next_line()
         self.assertEqual(len(self.spoken()), 1)
 
+    def contact_at(self, at):
+        """把長聯絡改到指定時刻，原本那筆記為改期。"""
+        if self.s.life.contact is not None:
+            self.s.ended("life.contact_due", self.s.life.contact, "測試改期")
+        self.s.life = replace(self.s.life, contact=at)
+
     async def contact(self):
-        self.s.life = replace(self.s.life, contact=self.now)
+        self.contact_at(self.now)
         await self.s.prepare()
         self.sender.started.clear()
 
@@ -319,7 +348,90 @@ class Service(unittest.IsolatedAsyncioTestCase):
         await task
         self.assertFalse(self.sender.started.is_set())
         self.assertEqual(self.s.life.unanswered, 0)
+        await self.drain()
         self.assertGreater(self.s.life.contact,self.now)
+
+    async def actions(self):
+        return await self.db.call(lambda: self.db.db.execute("SELECT * FROM actions ORDER BY id").fetchall())
+
+    async def test_long_beat_fires_from_the_database(self):
+        """V1：只排一拍長的，重開後仍在 10～20 分鐘之間說出，那一列標成說了。"""
+        self.push(3, "嗨")
+        await self.drain()
+        start = self.now
+        self.plan(dict(slot="long", pace="long", do="說筆", note="筆轉了又轉"))
+        await self.advance(5)
+        await self.db.close()
+        await self.open()
+        await self.advance(start + 590 - self.now)
+        self.assertFalse(self.spoken())
+        await self.advance(start + 1215 - self.now)
+        self.assertEqual(len(self.spoken()), 1)
+        beat = next(r for r in await self.actions() if r["kind"] == "life.silence_due")
+        self.assertEqual((beat["status"], beat["reason"]), ("sent", None))
+        self.assertTrue(600 <= beat["due"] - start <= 1205, beat["due"] - start)
+
+    async def test_new_text_cancels_at_every_stage(self):
+        """V3：排定、備稿、送件前、送件中收到新訊息。還沒送的舊拍與長聯絡都取消並有原因，承諾留著。"""
+        quote = "一分鐘後叫你。"
+        plans = {"life.silence_due": dict(beats=[dict(slot="short", do=do) for do in ("說筆", "說書")]),
+                 "life.promise_due": dict(promises=[dict(id=0, what="叫醒", quote=quote, minutes=1)])}
+        for kind, stage in itertools.product(plans, ("排定", "備稿", "送件前", "送件中")):
+            with self.subTest(kind, stage=stage):
+                await self.db.close()
+                self.url, self.sender, self.now = cluster.database(), FakeSender(), START
+                await self.open()
+                self.provider.stream = lambda *args: iter([quote])
+                self.push(3, "嗨")
+                await self.drain()
+                self.plan(*plans[kind].get("beats", ()), promises=plans[kind].get("promises", ()))
+                await self.advance(2)
+                old = [r for r in await self.actions() if r["status"] == "pending"]
+                self.assertEqual(len(old), 3 if kind == "life.silence_due" else 2)
+                if stage != "排定":
+                    self.now = self.s.upcoming(self.now)[1]
+                    await self.s.prepare()
+                    self.assertEqual(self.s.ready[0], "")
+                self.sender.sent.clear()
+                self.sender.started.clear()
+                task = await self.deliver_until(stage) if stage.startswith("送件") else None
+                self.push(4, "新文字")
+                self.sender.release.set()
+                if task:
+                    await task
+                await self.drain()
+                sending = stage == "送件中"
+                self.assertEqual(sum(text.startswith("-# ") for text in self.sender.sent), int(sending))
+                rows = {r["id"]: r for r in await self.actions()}
+                first = next(r["id"] for r in old if r["kind"] == kind)
+                for key in (r["id"] for r in old):
+                    row = rows[key]
+                    self.assertEqual((row["status"], row["reason"]),
+                                     ("sent", None) if sending and key == first else
+                                     ("pending", None) if row["kind"] == "life.promise_due" else
+                                     ("dropped", "你開口了"), row["kind"])
+
+    async def deliver_until(self, stage):
+        """送到一半停住：送件前是已存檔但還沒送，送件中是平台還沒回覆。"""
+        if stage == "送件中":
+            self.sender.release.clear()
+            task = asyncio.create_task(self.s.deliver())
+            await asyncio.wait_for(self.sender.started.wait(), 2)
+            return task
+        reached, release, call = asyncio.Event(), self.sender.release, self.db.call
+        release.clear()
+
+        async def blocked(fn, *args, **kwargs):
+            result = await call(fn, *args, **kwargs)
+            if fn == self.db.before and not reached.is_set():
+                reached.set()
+                await release.wait()
+            return result
+
+        self.db.call = blocked
+        task = asyncio.create_task(self.s.deliver())
+        await asyncio.wait_for(reached.wait(), 2)
+        return task
 
     async def test_in_flight_finishes_once(self):
         await self.contact()
@@ -352,9 +464,9 @@ class Service(unittest.IsolatedAsyncioTestCase):
     async def test_sleep_and_three_confirmed_contacts(self):
         self.push(3, "嗨")
         await self.drain()
-        self.s.discard()
+        self.s.discard("測試")
         self.now += 3*3600
-        self.s.life = replace(self.s.life, contact=self.now)
+        self.contact_at(self.now)
         await self.s.prepare()
         await self.s.deliver()
         self.assertTrue(self.s.life.asleep)
@@ -362,7 +474,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.now += 8*3600
         for i in range(3):
             self.s.generate = lambda *args, i=i: dict(response=f"今天第{i}次看窗外。", response_outcome="ok")
-            self.s.life = replace(self.s.life, contact=self.now)
+            self.contact_at(self.now)
             await self.s.prepare()
             await self.s.deliver()
             self.assertEqual(self.s.life.unanswered, i+1)
@@ -374,7 +486,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
     async def test_held_line_loses_track(self):
         self.s.tracks = [dict(what="追蹤",status="open",quote="好",said_at=START-5,
                               ask_after=START-1,asked_at=None)]
-        self.s.life = replace(self.s.life, contact=self.now)
+        self.contact_at(self.now)
         await self.s.prepare()
         self.s.tracks.clear()
         self.assertIsNone(await self.s.deliver())
@@ -387,7 +499,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.now += 2
         await self.s.prepare()
         self.assertFalse(self.s.hook.pending)
-        self.now = self.s.line.since + self.s.line.beats[0].after - 5
+        self.now = self.s.line.beats[0].due - 5
         started = asyncio.Event()
 
         async def generating(*args):
@@ -423,11 +535,11 @@ class Service(unittest.IsolatedAsyncioTestCase):
     async def next_line(self):
         """跑到短線的下一拍剛說完；第一次會先跑完編排。"""
         await self.advance(2)
-        await self.advance(self.s.line.since + self.s.line.beats[0].after - self.now)
+        await self.advance(self.s.line.beats[0].due - self.now)
 
     def plan(self, *beats, promises=()):
         self.s.hook.organize = lambda ask: (
-            dict(quiet=False, thread="露西亞在看書", promises=list(promises), beats=list(beats)), ask.tracks)
+            dict(quiet=False, busy=False, thread="露西亞在看書", promises=list(promises), beats=list(beats)), ask.tracks)
 
     async def advance(self, seconds):
         end = self.now + seconds
@@ -445,17 +557,17 @@ class Service(unittest.IsolatedAsyncioTestCase):
 
     async def test_note_is_shown_but_never_saved(self):
         """V10：旁白和台詞同一則送出，回執、歷史、提示詞與日誌都沒有旁白。"""
-        unique = "露西亞轉著獨一無二的筆"
+        unique = "獨一無二的筆轉了又轉"
         seen = []
         generate = self.s.generate
         self.s.generate = lambda state, config: seen.append(str(state)) or generate(state, config)
         self.push(3, "嗨")
         await self.drain()
-        self.plan(dict(pace="soon", do="說筆", note=unique))
+        self.plan(dict(slot="short", do="說筆", note=unique))
         await self.next_line()
-        self.assertRegex(self.sender.sent[-1], f"^-# (過了一會兒|1 分鐘後) · {unique}\n今天好嗎？$")
+        self.assertRegex(self.sender.sent[-1], f"^-# (過了一會兒|[12] 分鐘後) · {unique}\n今天好嗎？$")
         self.assertEqual([m["content"] for m in self.spoken()], ["今天好嗎？"])
-        self.plan(dict(pace="soon", do="說書"))
+        self.plan(dict(slot="short", do="說書"))
         self.push(4, "你在幹嘛")
         await self.drain()
         await self.db.close()
@@ -467,12 +579,12 @@ class Service(unittest.IsolatedAsyncioTestCase):
                      str(self.s.state["conversation_history"])):
             self.assertNotIn(unique, text)
         self.assertIn(("narration", dict(plain_note=False)), self.metrics)
-        self.assertIn(("model", dict(attempts=1, purpose="organize", limit=1)), self.metrics)
+        self.assertIn(("model", dict(attempts=1, purpose="organize")), self.metrics)
 
     async def test_changed_platform_text_is_unknown(self):
         self.push(3, "嗨")
         await self.drain()
-        self.plan(dict(pace="soon", do="說筆", note="露西亞轉筆"))
+        self.plan(dict(slot="short", do="說筆", note="筆轉了又轉"))
         send = self.sender.send
 
         async def changed(*args):
@@ -521,12 +633,12 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.push(3, "嗨")
         await self.drain()
         self.s.generate = lambda *args: dict(response=f"第{self.sender.count}件事。", response_outcome="ok")
-        with patch.object(line, "limit", lambda *_: 3):
+        with patch.object(replay, "SLOTS", ("short", "short", "mid")):
             await self.advance(10)
         for late, spoken, reason in ((20, 1, None), (60, 1, "逾期跳過")):
             self.gateway.dispatch("disconnect")
             await self.drain()
-            await self.advance(self.s.line.since + self.s.line.beats[0].after + late - self.now)
+            await self.advance(self.s.line.beats[0].due + late - self.now)
             before = len(self.reasons())
             self.gateway.dispatch("resumed")
             await self.drain()
@@ -590,33 +702,6 @@ class Startup(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main.main()
             logs.assert_not_called()
-
-    def test_log_survives_a_held_file(self):
-        """換日時檔案或過期檔被別的程式開著，紀錄照寫；放開後才換檔。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            log, now = Path(tmp) / "discord.log", [START]
-            old = log.with_name(f"discord.log.{int(START // 86400) - 30}")
-            old.write_text("")
-            held = [patch.object(Path, name, side_effect=PermissionError) for name in ("replace", "unlink")]
-
-            def write(turn):
-                audit = Audit(log, lambda: now[0])
-                audit("turn", turn=turn)
-                audit.close()
-                self.assertFalse(audit.failed)
-
-            def turns(path):
-                return [json.loads(line)["turn"] for line in path.read_text(encoding="utf8").splitlines()]
-
-            for i, days in enumerate((0, 1, 1)):
-                now[0] = START + days * 86400
-                with held[0], held[1]:
-                    write(i)
-            self.assertEqual(turns(log), [0, 1, 2])
-            write(3)
-            self.assertEqual(turns(log), [3])
-            self.assertEqual(turns(log.with_name(f"discord.log.{int(START // 86400)}")), [0, 1, 2])
-            self.assertFalse(old.exists())
 
     def test_lock(self):
         with tempfile.TemporaryDirectory() as tmp, exclusive(Path(tmp)):

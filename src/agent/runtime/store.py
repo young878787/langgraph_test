@@ -48,24 +48,36 @@ def load_life():
     return read("life_state", Life(), parse_life)
 
 
+def parse_beats(rows, due):
+    """舊存檔的拍記的是離上一句幾秒，從 due 起換算成到期時刻。"""
+    beats = []
+    for row in rows:
+        if "after" in row:
+            row = dict(row)
+            due += row.pop("after")
+            row["due"] = due
+        beats.append(Beat(**row))
+    return tuple(beats)
+
+
 def parse_line(data):
     state = Line(
         **{
             **data,
-            "beats": tuple(Beat(**b) for b in data["beats"]),
+            # 情境線結束後不該還有拍，有就是壞檔。
+            "beats": parse_beats(data["beats"], data["since"]),
             "promises": tuple(Promise(**p) for p in data["promises"]),
             "said": tuple(Said(**s) for s in data["said"]),
-            # 舊存檔沒有這一欄。
-            "dropped": tuple(Beat(**b) for b in data.get("dropped", ())),
+            # 更舊的存檔沒有這一欄，舊存檔存的是整拍。
+            "dropped": tuple(b["do"] if isinstance(b, dict) else b for b in data.get("dropped", ())),
         }
     )
-    beats = (*state.beats, *state.dropped)
-    numbers = [b.after for b in beats]
+    numbers = [b.due for b in state.beats]
     numbers += [n for p in state.promises for n in (p.said_at, p.due)]
     numbers += [s.at for s in state.said]
     numbers += [n for n in (state.since, state.shown) if n is not None]
     texts = [state.thread, state.doing, *(s.text for s in state.said)]
-    texts += [t for b in beats for t in (b.do, b.note)]
+    texts += [*state.dropped, *(t for b in state.beats for t in (b.do, b.note, b.slot))]
     texts += [t for p in state.promises for t in (p.what, p.quote, p.note)]
     if not (
         all(number(n) for n in numbers)

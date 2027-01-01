@@ -57,7 +57,7 @@ def schedule(state, now, sleep, wake, rng, *, interaction=False, sent=False):
 
 
 def voice_delays(question):
-    """語音的短沉默秒數，尚未接上；文字見 line.RANGES。"""
+    """語音的短沉默秒數，尚未接上；文字見 line.SLOTS。"""
     return (9, 20, 65) if question else (6, 14, 59)
 
 

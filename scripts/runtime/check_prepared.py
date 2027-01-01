@@ -2,7 +2,7 @@
 
 .venv/Scripts/python.exe -B scripts/runtime/check_prepared.py ready     R1 準時，約 2 分鐘
 .venv/Scripts/python.exe -B scripts/runtime/check_prepared.py content   R2 內容，約 8 分鐘，全文印在標準輸出
-R3 首字改由 check_line.py reply 量測。
+R3 首字改看上線後資料庫 events 的 first_ms。
 """
 
 import asyncio

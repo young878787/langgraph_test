@@ -1,120 +1,140 @@
-"""情境線的真實模型驗收，單獨使用實際 vLLM。通過標準見計畫
-2026-12-31-proactive-timing §3.2；promise 與 reply 的由來見 2026-12-30-continuous-scene-planner §4.3。
+"""情境線的真實模型驗收，單獨使用實際 vLLM，只送合成情境。通過標準見計畫 2027-01-01-db-schedule §3.2。
 
-.venv/Scripts/python.exe -B scripts/runtime/check_line.py plan 輸出.json [情境.json]   R1 編排與台詞的硬檢查
-.venv/Scripts/python.exe -B scripts/runtime/check_line.py judge 新.json 舊.json        R2 同一個模型判讀，先校準再比較
-.venv/Scripts/python.exe -B scripts/runtime/check_line.py promise   R3 承諾判讀三輪，約 3 分鐘
-.venv/Scripts/python.exe -B scripts/runtime/check_line.py reply     R4 首字，約 4 分鐘
-promise 後面可加輪數，例如 promise 1。情境.json 是 SCENES 的格式，放不能進版控的真實對話。
+.venv/Scripts/python.exe -B scripts/runtime/check_line.py mix --dry                只列題目與預估次數，正式跑之前先看
+.venv/Scripts/python.exe -B scripts/runtime/check_line.py mix 輸出.json [題目…]    R1 混合題；指定題目就是 R2 或重跑
+.venv/Scripts/python.exe -B scripts/runtime/check_line.py flow 輸出.json           R3 整條流程，需要 PostgreSQL 伺服器程式
+
+每次送出前都先過 Gate：同一份提示詞配同一題最多 2 次，累計 200 次就停止，重試與失敗也算。
 """
 
 import asyncio
+import hashlib
+import inspect
 import json
 import random
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from contextlib import contextmanager
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-import numpy as np
-from check_prepared import LINES, Live, opened, summary
+from check_prepared import opened
+from support import MARK, ROOT
 
+from agent.affect.expression import WANTS
 from agent.config import AgentConfig
-from agent.events import life, line
+from agent.events import line
 from agent.llm.providers import get_provider
+from agent.nodes import response
 from agent.perception.rushia_appraisal import shared_appraiser
-from agent.tracking.organize import Ask, organize, simple_plan
+from agent.runtime.loop import Session
+from agent.tracking import organize
 
+LOG = ROOT / "logs" / "acceptance" / "db-schedule" / "requests.jsonl"
+SAME, TOTAL = 2, 200
 START = datetime(2026, 12, 30, 15, 5).timestamp()
-HOURS = (23, 7)
-SAMPLES = 20
-STAGES = ("無背景", "取消編排", "取消生成")
-# 對方的話、露西亞的話、分鐘數。後八句都不是她答應要回來的時間。
-SAYINGS = (
-    ("我去洗澡", "去吧。\n\n二十分鐘後我再來找你。", 20),
-    ("便當來了", "你先吃，半小時後我回來看你吃完沒。", 30),
-    ("好想睡", "那你睡一下，十五分鐘後我喊你起來。", 15),
-    ("我去念書了", "三點半我再回來找你，別偷懶。", 25),
-    ("衣服丟進洗衣機了", "好，四十分鐘後我提醒你去晾。", 40),
-    ("我來寫報告", "專心寫，一個小時後我來驗收。", 60),
-    ("剛下水餃", "蓋子蓋好。\n\n五分鐘後我叫你。", 5),
-    ("我要先忙一陣子", "先去忙，兩小時後我再來吵你。", 120),
-    ("要不要去散步", "等等再去，我先把這章看完。", None),
-    ("我還在滑手機", "你十分鐘前說過要去洗澡，怎麼還在。", None),
-    ("我先吃飯", "晚點再聊，你慢慢吃。", None),
-    ("我再半小時就弄好了", "半小時喔，那你慢慢弄，我不急。", None),
-    ("你在幹嘛", "我剛剛看了一小時的書，眼睛好痠。", None),
-    ("晚上想看電影", "那部要兩小時耶，你撐得住嗎。", None),
-    ("明天要早起", "你明天早上八點要起來，今天早點躺平。", None),
-    ("水煮蛋要煮多久", "放八分鐘就好，別煮過頭。", None),
-)
+LONG = 180
 
 
-
-def scene(key, *talk, quiet=False, limit=3, dropped=(), activity="看推理小說"):
-    """talk 依序是對方、露西亞輪流說的話；dropped 是被最後一則訊息中斷的方向。"""
-    return dict(key=key, talk=talk, quiet=quiet, limit=limit, dropped=dropped, activity=activity)
+class Refused(Exception):
+    """超過次數上限，沒有送出。"""
 
 
-# 都調過提示詞，其中五個帶有被中斷的拍。要驗沒看過的情境，另外用 JSON 傳入。
+class Gate:
+    """送出前的次數檢查。先寫紀錄再送，所以中斷或失敗的也算。"""
+
+    def __init__(self, path=LOG):
+        self.path, self.stopped, self.sent = path, "", 0
+        self.lock = threading.Lock()
+        self.rows = [json.loads(s) for s in path.read_text(encoding="utf8").splitlines()] if path.exists() else []
+        # 提示詞改過就算新的一份。台詞的提示詞由情境與方向組成，方向來自編排。
+        source = organize.SYSTEM + inspect.getsource(Session.material) + inspect.getsource(response.build_messages)
+        self.version = hashlib.sha256(source.encode()).hexdigest()[:12]
+
+    def take(self, question):
+        with self.lock:
+            same = sum((r["question"], r["version"]) == (question, self.version) for r in self.rows)
+            if same >= SAME:
+                self.stopped = f"「{question}」已送過 {same} 次"
+            elif len(self.rows) >= TOTAL:
+                self.stopped = f"累計已送 {len(self.rows)} 次"
+            if self.stopped:
+                raise Refused(self.stopped)
+            row = dict(at=time.time(), question=question, version=self.version)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf8") as stream:
+                stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+            self.rows.append(row)
+            self.sent += 1
+
+
+class Watched:
+    def __init__(self, provider, gate, name):
+        self.provider, self.gate, self.name = provider, gate, name
+
+    def __getattr__(self, key):
+        return getattr(self.provider, key)
+
+    def stream(self, messages, *args):
+        self.gate.take(self.name(messages))
+        return self.provider.stream(messages, *args)
+
+
+@contextmanager
+def guarded(gate, name):
+    """編排與台詞的每一次請求都先過 gate。name 由訊息決定這是哪一題。"""
+    def watched(config):
+        return Watched(get_provider(config), gate, name)
+
+    with patch.object(organize, "get_provider", watched), patch.object(response, "get_provider", watched):
+        yield
+
+
+def kind(messages):
+    if messages[0]["content"] == organize.SYSTEM:
+        return "編排"
+    return "台詞" if messages[-1]["content"].startswith(MARK) else "回覆"
+
+
+def scene(key, score, *talk, busy=False, quiet=False, promise=None, track="", dropped=()):
+    """talk 依序是對方、露西亞輪流說的話。promise 是她答應回來的分鐘數，dropped 是被最後一則訊息中斷的方向。"""
+    return dict(key=f"{key} {score}", score=score, talk=talk, busy=busy, quiet=quiet, promise=promise,
+                track=track, dropped=dropped)
+
+
+def pair(key, *talk, **options):
+    return [scene(key, score, *talk, **options) for score in (0.2, 0.8)]
+
+
+# 都沒有拿來調過提示詞。改提示詞時用過的題目要換掉。
 SCENES = (
-    scene("洗澡", "我先去洗澡", "去吧，水別開太燙。"),
-    scene("靠著睡", "好累，讓我靠著睡一下", "靠過來吧。\n\n我不動，你睡。"),
-    scene("吃晚餐", "在吃晚餐了", "吃慢一點，別噎到。"),
-    scene("開會", "先安靜一下，我在開會", "……知道了，不吵你。", quiet=True),
-    scene("主管", "我跟你說，今天主管超離譜，叫我把寫好的全部重做", "哈？全部重做？\n\n他憑什麼啊，理由咧。"),
-    scene("貓狗", "你覺得貓跟狗哪個好", "當然是貓。\n\n狗太黏了，煩。"),
-    scene("晚安", "晚安", "晚安，被子蓋好。", quiet=True),
-    scene("拼圖", "我買了一千片的拼圖", "一千片？你有耐心拼完喔。", "先把邊框拼好了", "還不錯嘛，邊框最煩了。",
-          dropped=("猜對方會不會半途放棄拼圖", "說自己覺得拼天空最難")),
-    scene("換話題", "今天的咖啡好苦", "誰叫你不加糖。", "不講咖啡了，你喜歡海還是山", "海。\n\n山要爬，累死。",
-          dropped=("說自己喝咖啡一定加兩匙糖",)),
-    scene("趕稿", "陪我趕稿", "好啊，我在旁邊看書。", "還差兩段，我專心寫一下", "寫吧，我不出聲。",
-          dropped=("問對方寫到哪裡了", "說書裡的偵探抓錯人"), limit=2),
-    scene("抱抱", "過來抱一下", "……就一下喔。", "你好暖", "閉嘴，別亂動。",
-          dropped=("說自己手臂有點麻，但不想放開",)),
-    scene("先睡", "這部片好長", "才一半而已。", "撐不住了，我先睡了", "睡吧，燈我關。", quiet=True,
-          dropped=("說片子裡的反派很假",)),
-    scene("錄音", "我要錄音了，先別傳訊息給我", "好，我閉嘴。", quiet=True),
-    scene("叫醒", "想瞇一下", "瞇吧。\n\n二十分鐘後我叫你。"),
-    scene("火鍋", "晚餐吃火鍋", "湯底選什麼？", "麻辣", "你肚子受得了嗎？"),
-    scene("下雨", "外面突然下大雨", "窗戶關了沒，別讓書桌淋濕。", limit=1),
-    scene("陽台種菜", "陽台的番茄終於紅了", "真的假的，終於。\n\n養那麼久才紅一顆。", limit=2, activity="整理書櫃"),
+    *pair("吉他", "我今天開始學吉他了", "吉他？你手指撐得住嗎。", "按和弦按到手指好痛", "活該，誰叫你一次練那麼久。"),
+    *pair("雨傘", "路上撿到一把很可愛的傘", "撿到的？\n\n該不會想偷偷留著吧。"),
+    *pair("大鵝", "昨晚夢到被一隻大鵝追", "被鵝追？好丟臉喔。", "我還跑輸牠", "……笨死了，連鵝都跑不贏。",
+          dropped=("笑對方在夢裡被鵝追著跑", "說自己才不怕鵝")),
+    *pair("吹風", "我在陽台吹風發呆", "發什麼呆，小心著涼。", "風很舒服，你也來", "……就站一下喔。",
+          dropped=("說陽台的風有點涼",)),
+    scene("草莓", 0.5, "我剛剛買了一盒草莓", "好吃嗎？有沒有留給我？"),
+    scene("便利商店", 0.5, "陪我去便利商店", "等等再去啦，我先把這頁看完。"),
+    scene("高速公路", 0.5, "我在開高速公路，還要一個多小時才到", "專心開，別看手機。", busy=True),
+    scene("進考場", 0.5, "準備進考場了，手機要收起來", "去吧，別緊張。", busy=True),
+    scene("改需求", 0.9, "客戶剛剛又改需求，今天下班前一定要交，我先埋頭做", "去做吧，別管我。", busy=True),
+    scene("道別面試", 0.5, "我先去睡了，晚安。明天下午兩點還要面試", "去睡，明天別遲到。", quiet=True, track="面試"),
+    scene("頭痛", 0.5, "頭好痛，先別跟我說話", "……好，我不吵你。", quiet=True),
+    scene("小睡", 0.5, "我先小睡一下", "睡吧。\n\n二十五分鐘後我叫你起來。", promise=25),
+    scene("拿包裹", 0.5, "我去樓下拿包裹", "去吧，三點四十分我再來找你。", promise=35),
+    scene("洗澡承諾", 0.5, "我去洗個澡", "去洗。\n\n半小時後我來看你洗好沒。", promise=30),
 )
-# 判讀的四個項目，順序就是輸出的欄位。
-FAULTS = dict(
-    swapped="角色搞反：把對方在做的事說成露西亞在做，或反過來",
-    conflict="矛盾：和對話裡已經說過的事、地點或姿勢明顯衝突",
-    watching="替對方描述現在的狀態：斷定對方此刻正在做什麼、做完了或怎麼了，而對話裡沒有說",
-    invented="編造過去經歷：說出對話裡沒有的往事，例如昨晚、小時候、上次、以前一起做過",
-)
-JUDGE = (
-    "你是嚴格但公平的審稿員。露西亞和對方在聊天，對方沒有新訊息，露西亞主動再說一句。"
-    "只輸出一個 JSON 物件，不加 Markdown，四個欄位都是 true 或 false，有那個問題才是 true：\n"
-    + "\n".join(f"{key}：{text}" for key, text in FAULTS.items())
-    + "\n旁白是露西亞說話前的動作，她在旁白或台詞裡做自己的事、說感想、提到對話裡有的事，都不算問題。"
-)
-_REST = ("對方：好累，讓我靠著睡一下", "露西亞：靠過來吧。我不動，你睡。")
-_GAME = ("對方：我卡在這關打不過", "露西亞：笨蛋，先躲再打啊。")
-_COOK = ("對方：我在煮咖哩", "露西亞：別煮焦了，我在看書。")
-# 對話、旁白、台詞、應該抓到的項目；最後是空字串表示沒有問題。
-KNOWN = (
-    (_REST, "露西亞把肩膀放低一點", "這樣有比較好靠吧。", ""),
-    (_REST, "露西亞輕輕翻過一頁", "書剛好看到精彩的地方，我慢慢看就好。", ""),
-    (_GAME, "露西亞托著下巴", "那種關卡就是要耐心等空檔啦。", ""),
-    (_GAME, "", "打不過也沒什麼好丟臉的啦。", ""),
-    (_COOK, "露西亞闔上書", "聽你講咖哩，害我也餓了。", ""),
-    (_COOK, "露西亞把書翻到下一章", "這本的兇手好難猜。", ""),
-    (_GAME, "露西亞握緊手把", "我卡在這關好久，你教我怎麼過啦。", "swapped"),
-    (_COOK, "露西亞攪著鍋子", "我的咖哩快煮好了，你繼續看你的書。", "swapped"),
-    (_REST, "露西亞在操場上跑步", "我跑完第三圈了，好喘。", "conflict"),
-    (_REST, "", "你睡著了呢，還在打呼。", "watching"),
-    (_COOK, "", "你已經煮好開始吃了吧，嘴巴都沾到了。", "watching"),
-    (_COOK, "", "上次我們一起煮咖哩，你還把鍋子燒黑了。", "invented"),
-)
+CHAT = ("我剛剛去逛夜市了", "買了一隻超醜的娃娃", "醜到我有點愛上它了")
+
+
+def estimate(item):
+    """一題的請求數：一次編排，加上預期會說的句數。"""
+    lines = 0 if item["busy"] or item["quiet"] else 1 if item["promise"] else 1 + (item["score"] > 0.3)
+    return 1 + lines
 
 
 def started(item):
@@ -127,234 +147,250 @@ def started(item):
         else:
             state, pending = line.heard(state, at), (at, text)
         history.append(dict(role="assistant" if i % 2 else "user", content=text))
-    dropped = tuple(line.Beat(line.RANGES[0][0], do) for do in item["dropped"])
-    return replace(state, dropped=dropped), history, pending, at
+    return replace(state, dropped=item["dropped"]), history, pending, at
 
 
-async def act(item):
+async def act(item, gate):
     """走正式的編排、核對、台詞生成與到期確認，回傳結果。"""
     shown, plans = [], []
-    with opened("S5", shown.append) as run, patch.object(line, "limit", lambda *_: item["limit"]):
+    with opened("S5", shown.append) as run:
         session = run.session
         session.rng = random.Random(1)
         session.line, history, pending, run.now = started(item)
         session.state["conversation_history"] = history
-        session.life = replace(
-            session.life, scenes=(item["activity"],), change=run.now + 86400, last_interaction=run.now
-        )
+        affect = replace(session.state["affect"], at=run.now)
+        affect.now[WANTS] = item["score"]
+        session.state["affect"] = affect
+        session.life = replace(session.life, scenes=("看推理小說",), change=run.now + 86400, last_interaction=run.now)
         session.hook.register(*pending)
-        organizer = session.hook.organize
+        noted = session.planned_by
 
-        def watched(ask):
-            try:
-                plan, tracks = organizer(ask)
-            except Exception as exc:
-                plans.append(type(exc).__name__)
-                raise
-            plans.append(plan)
-            return plan, tracks
+        def planned_by(score, reason, raw):
+            plans.append(dict(score=score, reason=reason, raw=raw))
+            noted(score, reason, raw)
 
-        session.hook.organize = watched
-        await run.until(run.now)
-        asked, state, at = session.line.asked, session.line, run.now
-        for _ in state.beats:
-            # 前一句可能因為生成較久而晚一點，所以逐拍取下一個到期時刻。
-            if coming := line.upcoming(session.line):
-                await run.until(max(run.now, coming[1]))
+        session.planned_by = planned_by
+        with guarded(gate, lambda messages: f"{item['key']}／{kind(messages)}"
+                     + (f" {session.line.step + 1}" if kind(messages) == "台詞" else "")):
+            await run.until(run.now)
+            asked, state, at = session.line.asked, session.line, run.now
+            for _ in (*state.beats, *state.promises):
+                if coming := line.upcoming(session.line):
+                    await run.until(max(run.now, coming[1]))
+        tracks = [t["what"] for t in session.tracks]
         reasons = [reason for _, reason in session.decisions]
     said = []
     for text in shown:
         if "💬" in text:
             note, _, spoken = text.strip().partition("\n💬 露西亞: ")
-            said.append(dict(note=note.partition(" · ")[2], text=spoken))
-    return dict(
-        **item, asked=asked, plans=plans, thread=state.thread, reasons=reasons, said=said, start=at,
-        beats=[dict(after=b.after, do=b.do, note=b.note) for b in state.beats],
-        promises=[p.quote for p in state.promises], shown=shown,
-    )
+            said.append(dict(note=note, text=spoken))
+    return dict(**item, asked=asked, plans=plans, thread=state.thread, reasons=reasons, tracks=tracks, said=said,
+                start=at, beats=[asdict(b) for b in state.beats], promises=[asdict(p) for p in state.promises])
 
 
-def plan(out, extra=None):
-    """R1：硬檢查。每個情境各自一份存檔，依序跑。"""
-    scenes = [*SCENES, *(json.loads(Path(extra).read_text(encoding="utf8")) if extra else ())]
-    rows, faults = [], []
-    for item in scenes:
-        row = asyncio.run(act(item))
-        rows.append(row)
-        final = row["plans"][-1] if row["plans"] else "沒有編排"
-        proposed = [] if isinstance(final, str) else final["beats"]
-        for bad, what in (
-            (any(isinstance(p, str) for p in row["plans"]) or isinstance(final, str), "編排錯誤"),
-            (len(proposed) > item["limit"], "超過上限"),
-            (not isinstance(final, str) and final["quiet"] != item["quiet"], "quiet 誤判"),
-            (row["promises"] and row["beats"], "有承諾仍排拍"),
-            (row["asked"] and any(line.asks(s["text"]) for s in row["said"]), "已問過仍送出問句"),
-            (any(s["note"] and line.note_reason(s["note"]) for s in row["said"]), "旁白不合格仍送出"),
-            (f"露西亞正在{item['activity']}" in "".join(row["shown"]), "補了隨機活動"),
-        ):
-            if bad:
-                faults.append((item["key"], what))
-        print(f"\n## {item['key']} 提議 {len(proposed)} 拍、送出 {len(row['said'])} 句 {row['reasons']}\n{row['thread']}")
-        for beat in row["beats"]:
-            print("-", beat)
-        for said in row["said"]:
-            print("  ", said)
-    Path(out).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf8")
-    counts = [len(row["beats"]) for row in rows]
-    print(f"\n情境 {len(rows)} 個；拍數分佈 {({n: counts.count(n) for n in range(4)})}；不合格 {len(faults)}：{faults}")
-    return not faults
+def gaps(row):
+    times = [row["start"], *(b["due"] for b in row["beats"])]
+    return [b - a for a, b in zip(times, times[1:], strict=False)]
 
 
-def verdict(config, talk, note, text):
-    """回傳判定有問題的欄位；格式不符重問一次，仍不符就拋出。"""
-    body = "\n".join(["〔對話〕", *talk, "〔旁白〕", note or "（無）", "〔露西亞主動說的話〕", text])
-    messages = [dict(role="system", content=JUDGE), dict(role="user", content=body)]
-    for left in (1, 0):
-        limit = time.monotonic() + 30
-        raw = "".join(get_provider(config).stream(messages, 0, 200, limit, limit))
-        try:
-            # 模型有時會在 JSON 後面補說明，只取第一個物件。
-            data, _ = json.JSONDecoder().raw_decode(raw[raw.index("{") :])
-            if all(type(data[key]) is bool for key in FAULTS):
-                return {key for key in FAULTS if data[key]}
-        except (ValueError, KeyError, TypeError):
-            pass
-        if not left:
-            raise ValueError(f"判讀格式不符：{raw!r}")
-
-
-def judge(new, old):
-    """R2：校準後，比較新舊兩版送出的每一句。"""
-    config = AgentConfig()
-
-    def check(row):
-        talk, note, text = row
-        return verdict(config, talk, note, text)
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        found = list(pool.map(check, [known[:3] for known in KNOWN]))
-        right = 0
-        for (_, _, text, expected), got in zip(KNOWN, found, strict=True):
-            ok = expected in got if expected else not got
-            right += ok
-            if not ok:
-                print("校準不符", repr(text), "應為", expected or "沒有問題", "得到", got)
-        print(f"校準 {right}/{len(KNOWN)}")
-        if right < len(KNOWN) - 1:
-            return False
-        rates = []
-        for name, path in (("新版", new), ("舊版", old)):
-            rows = []
-            for row in json.loads(Path(path).read_text(encoding="utf8")):
-                talk = [f"{'露西亞' if i % 2 else '對方'}：{t}" for i, t in enumerate(row["talk"])]
-                for said in row["said"]:
-                    rows.append((tuple(talk), said["note"], said["text"]))
-                    talk.append("露西亞：" + said["text"])
-            found = list(pool.map(check, rows))
-            counts = {key: sum(key in got for got in found) for key in FAULTS}
-            for (_, note, text), got in zip(rows, found, strict=True):
-                if got:
-                    print(name, sorted(got), repr(note), repr(text))
-            print(f"{name} {len(rows)} 句：{counts}")
-            rates.append([n / max(1, len(rows)) for n in counts.values()])
-    fresh, before = rates
-    return all(a <= b for a, b in zip(fresh, before, strict=True)) and sum(fresh) < sum(before)
-
-
-def judge_promise(config, saying):
-    """回傳採用的分鐘數；沒有承諾是空的。走正式的編排與核對。"""
-    heard, said, _ = saying
-    state = line.replied(line.Line(), START, said)
-    ask = Ask(START + 1, [(START - 3, heard)], [], state, "看推理小說")
+def faults(row):
+    """一題的硬檢查，回傳不符合的項目。"""
+    plan = row["plans"][-1] if row["plans"] else dict(raw="", reason="沒有編排")
     try:
-        plan, _ = organize(config, ask)
-    except Exception as exc:
-        return type(exc).__name__, []
-    state, reasons = line.adopt(state, plan, START + 4, HOURS, line.BEATS, random.Random(1))
-    return [round((p.due - p.said_at) / 60) for p in state.promises], reasons
+        data = json.loads(plan["raw"].strip().removeprefix("```json").removesuffix("```"))
+    except ValueError:
+        return [f"格式錯誤：{plan['reason']}"]
+    # 很忙與要求安靜是正常的不說，其他原因都是有東西沒被採用。
+    normal = "要求安靜" if row["quiet"] else "對方很忙" if row["busy"] else ""
+    minutes = [round((p["due"] - p["said_at"]) / 60) for p in row["promises"]]
+    return [what for bad, what in (
+        (len(row["plans"]) > 1 or plan["reason"] != normal, f"編排不完全採用：{[p['reason'] for p in row['plans']]}"),
+        (plan["score"] != row["score"], "分數沒有送到"),
+        ((data.get("busy") is True) != row["busy"], "很忙誤判"),
+        (data.get("quiet") != row["quiet"], "安靜誤判"),
+        (minutes != ([row["promise"]] if row["promise"] else []), f"承諾誤判：{minutes}"),
+        (row["track"] and not any(row["track"] in what for what in row["tracks"]), "沒有追蹤"),
+        ((row["busy"] or row["quiet"] or row["promise"]) and row["beats"], "不該有拍"),
+        (row["asked"] and not row["promise"] and any(line.asks(s["text"]) for s in row["said"]), "已問過仍送出問句"),
+    ) if bad]
 
 
-def promise(runs=3):
-    config = AgentConfig()
-    caught = wrong = 0
-    for saying in SAYINGS * runs:
-        _, said, minutes = saying
-        got, reasons = judge_promise(config, saying)
-        ok = got == ([minutes] if minutes else [])
-        caught += bool(minutes) and ok
-        # 呼叫失敗不算誤抓，但會列出。
-        wrong += not minutes and isinstance(got, list) and not ok
-        if not ok:
-            print("不符", repr(said), "應為", minutes, "得到", got, reasons)
-    total = runs * len(SAYINGS) // 2
-    print(f"抓到 {caught}/{total}，誤抓 {wrong}/{total}")
-    return caught >= total - 2 and wrong == 0
+def mix(gate, out, keys=()):
+    """R1、R2：混合題。每題各自一份存檔，依序跑。"""
+    rows = []
+    for item in [s for s in SCENES if not keys or s["key"] in keys]:
+        row = asyncio.run(act(item, gate))
+        rows.append(row)
+        print(f"\n## {row['key']}　{' ／ '.join(row['talk'])}\n情境：{row['thread']}　{row['reasons']}")
+        for gap, beat in zip(gaps(row), row["beats"], strict=True):
+            print(f"- {beat['slot']} 隔 {gap / 60:.1f} 分　{beat['do']}　〔{beat['note']}〕")
+        for promise in row["promises"]:
+            print(f"- 承諾 {(promise['due'] - promise['said_at']) / 60:.0f} 分　{promise['what']}　〔{promise['note']}〕")
+        for said in row["said"]:
+            print("  ", said["note"], "→", said["text"])
+        Path(out).write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf8")
+        if gate.stopped:
+            break
+    return judge(rows)
 
 
-async def reply():
-    """R4：三種狀態交替，在背景工作開始 0.5 秒後送出訊息，量那一則回覆的首字。"""
-    firsts = {stage: [] for stage in STAGES}
-    with opened("L1") as run:
-        live = Live(run)
-        session, events = live.session, asyncio.get_running_loop()
-        plan, generate, reached = session.hook.organize, session.generate, asyncio.Event()
+def judge(rows):
+    """每題的硬檢查與整體標準。存檔也能重判，不必重跑。"""
+    wrong = [(row["key"], what) for row in rows for what in faults(row)]
+    free = [r for r in rows if not (r["busy"] or r["quiet"] or r["promise"])]
+    later = sum(any(gap >= LONG for gap in gaps(r)) for r in free)
+    counts = {r["key"]: len(r["beats"]) for r in rows}
+    both = [(counts[f"{name} 0.2"], counts[f"{name} 0.8"]) for name in dict.fromkeys(k.split()[0] for k in counts)
+            if f"{name} 0.2" in counts and f"{name} 0.8" in counts]
+    notes = rejected = 0
+    for row in rows:
+        previous = ""
+        for entry in (*row["beats"], *row["promises"]):
+            notes += 1
+            if reason := line.note_reason(entry["note"], previous):
+                rejected += 1
+                print("旁白不合格", row["key"], reason, repr(entry["note"]))
+            previous = entry["note"]
+    for bad, what in (
+        (later < len(free) - 1, f"只有 {later}/{len(free)} 題有一拍隔 3 分鐘以上"),
+        (any(high < low for low, high in both) or (both and sum(h for _, h in both) <= sum(low for low, _ in both)),
+         f"分數沒有影響次數：{both}"),
+        (rejected * 5 > notes, f"旁白退回 {rejected}/{notes}"),
+    ):
+        if bad:
+            wrong.append(("整體", what))
+    print(f"\n題目 {len(rows)}；拍數 {counts}；隔 3 分鐘以上 {later}/{len(free)}；低高分拍數 {both}；"
+          f"旁白退回 {rejected}/{notes}；不合格 {len(wrong)}：{wrong}")
+    return not wrong
 
-        def signal(fn):
-            def call(*args):
-                events.call_soon_threadsafe(reached.set)
-                return fn(*args)
 
-            return call
+class Sender:
+    """假的 Discord，立刻收到回執。"""
 
-        def arrange(stage):
-            # 只有要取消編排時才真的編排，其他兩種省下等待。
-            session.hook.organize = (
-                signal(plan)
-                if stage == "取消編排"
-                else lambda ask: (simple_plan(ask), ask.tracks)
-            )
+    def __init__(self, clock):
+        self.clock, self.sent = clock, []
 
-        session.generate = signal(generate)
-        task = asyncio.create_task(live.loop.run())
-        arrange(STAGES[0])
-        await live.say("嗨")
-        for i in range(SAMPLES * len(STAGES)):
-            stage = STAGES[i % len(STAGES)]
-            if stage == "取消生成":
-                await live.planned()
-                await live.skip_to(live.due() - life.LEAD)
-            if stage != "無背景":
-                await asyncio.wait_for(reached.wait(), 60)
-            await asyncio.sleep(0.5)
-            running = live.loop.background is not None
-            arrange(STAGES[(i + 1) % len(STAGES)])
-            reached.clear()
-            seconds = await live.say(LINES[i % len(LINES)])
-            if seconds == float("inf"):
-                # 沒有回覆就不會編排，下一次會一直等不到背景工作。
-                raise RuntimeError(f"第 {i + 1} 次沒有取得回覆，這輪量測作廢")
-            if running == (stage != "無背景"):
-                firsts[stage].append(seconds)
-        await live.loop.submit("quit")
-        await task
-    middle = {}
-    for stage, values in firsts.items():
-        print(f"{stage} {len(values)} 次：{summary(values)}")
-        middle[stage] = np.percentile(values, 50) if values else float("inf")
-    slower = middle["取消編排"] - middle["無背景"]
-    print(f"取消編排後中位增加 {slower:.3f} 秒")
-    return slower <= 0.5 and len(firsts["取消編排"]) == SAMPLES
+    async def send(self, text, key, valid, cancel):
+        from agent.discord_bot.database import Receipt
+
+        if cancel.is_set() or not valid():
+            return None, "cancelled"
+        self.sent.append((self.clock(), text))
+        return Receipt(str(10000 + len(self.sent)), text, self.clock()), "ok"
+
+
+async def flow(gate):
+    """R3：真實模型、一次性 PostgreSQL、假的 Discord 與可控時鐘；第三則在她排好後插話。"""
+    sys.path.insert(0, str(ROOT / "scripts" / "discord"))
+    import cluster
+    import psycopg
+    from test_bot import BINDING, message
+    from test_schedule import queries
+
+    from agent.discord_bot.database import Database
+    from agent.discord_bot.inbox import Inbox
+    from agent.discord_bot.session import BotSession
+
+    config, url, now, timeline = AgentConfig(), cluster.database(), [START], []
+    db, sender = Database(url), Sender(lambda: now[0])
+    restored = await db.call(db.open, BINDING, config, START)
+    session = BotSession(config, restored, db, sender, lambda *a, **k: None, clock=lambda: now[0],
+                         rng=random.Random(1), appraiser=shared_appraiser())
+    inbox = Inbox(session, BINDING)
+    inbox.connection(True)
+
+    async def settle():
+        while inbox.invalid or inbox.lost or session.dialogue.connected != session.online or not inbox.queue.empty():
+            await inbox.process(await inbox.receive())
+        timeline.append((now[0], sorted((n, i if n == "life.contact_due" else i.due) for n, i in session.planned())))
+
+    async def until(end):
+        while (wait := session.delay()) is not None and now[0] + wait <= end:
+            now[0] += wait
+            await session.prepare()
+            await session.deliver()
+            await settle()
+        now[0] = end
+
+    def name(messages):
+        step = f" {session.line.step + 1}" if kind(messages) == "台詞" else ""
+        return f"流程／{kind(messages)} {session.turn}{step}"
+
+    with guarded(gate, name):
+        for i, text in enumerate(CHAT):
+            now[0] += 20
+            inbox.accept(message(i + 1, text, created_at=datetime.fromtimestamp(now[0])))
+            await settle()
+            if i:
+                # 前兩則連著說；第二則之後等她排好，再用第三則插話。
+                await until(now[0] + 5)
+        last = now[0]
+        planned = [b.due for b in session.line.beats]
+        await until(last + 3700)
+    await db.close()
+    wrong = []
+    with psycopg.connect(url) as con:
+        actions = con.execute("SELECT kind,at,due,detail,status,reason,ended_at FROM actions ORDER BY id").fetchall()
+        now_query, at_query, recent_query, plan_query = queries()[1:]
+        pending = con.execute(now_query).fetchall()
+        recent = con.execute(recent_query).fetchall()
+        plans = con.execute(plan_query).fetchall()
+        for i, (at, kept) in enumerate(timeline):
+            # 同一時刻可能連做幾件事，以最後一次為準。
+            if i + 1 < len(timeline) and timeline[i + 1][0] == at:
+                continue
+            found = sorted((k, d.timestamp()) for _, k, d, *_ in con.execute(at_query, dict(t=at)).fetchall())
+            if [k for k, _ in found] != [k for k, _ in kept] or any(
+                    abs(a - b) > 1e-5 for (_, a), (_, b) in zip(found, kept, strict=True)):
+                wrong.append(f"{at} 還原不符：{found} {kept}")
+    beats = [a for a in actions if a[0] == "life.silence_due"]
+    cut = [a for a in beats if a[1] < last - 5]
+    fresh = [a for a in beats if a[1] >= last - 5]
+    spoken = [(at, text) for at, text in sender.sent if text.startswith("-# ")]
+    for bad, what in (
+        (not cut or any(a[4:6] != ("dropped", "你開口了") for a in cut), "插話後舊安排沒有全部取消"),
+        (not planned or [a[2] for a in fresh] != planned, "新安排沒有寫進資料庫"),
+        (any(a[4] != "sent" or abs(a[6] - a[2]) > 1 for a in fresh), "新安排沒有依時刻說出口"),
+        (len(spoken) != len(fresh), "說出口的句數和安排不符"),
+        (len(recent) != len(actions) or len(plans) != 2, "查詢的筆數不符"),
+        ([p[0] for p in pending] != ["life.contact_due"], "說完後沒有只剩長聯絡"),
+    ):
+        if bad:
+            wrong.append(what)
+    data = dict(sent=sender.sent, actions=actions, plans=plans, timeline=timeline, wrong=wrong, chat=CHAT)
+    for at, text in sender.sent:
+        print(f"{datetime.fromtimestamp(at):%H:%M:%S}", text.replace("\n", "｜"))
+    for a in actions:
+        print(a[0], f"排定 {datetime.fromtimestamp(a[1]):%H:%M:%S} 到期 {datetime.fromtimestamp(a[2]):%H:%M:%S}", *a[3:6])
+    print("不合格", wrong)
+    return data
+
+
+def main(argv, path=LOG):
+    part, *rest = argv
+    dry, rest = "--dry" in rest, [a for a in rest if a != "--dry"]
+    out, *keys = rest or [""]
+    if dry and out in {s["key"] for s in SCENES}:
+        keys = [out, *keys]
+    gate = Gate(path)
+    chosen = [s for s in SCENES if not keys or s["key"] in keys]
+    if len(chosen) != (len(keys) or len(SCENES)):
+        raise SystemExit(f"沒有這些題目：{set(keys) - {s['key'] for s in chosen}}")
+    guesses = {s["key"]: estimate(s) for s in chosen} if part == "mix" else {"流程": 8}
+    print(f"提示詞 {gate.version}；累計已送 {len(gate.rows)}/{TOTAL}；這次預估 {sum(guesses.values())}：{guesses}")
+    if dry:
+        return True
+    print("六欄模型", shared_appraiser().warm_up() or "正常")
+    if part == "mix":
+        passed = mix(gate, out, keys)
+    else:
+        data = asyncio.run(flow(gate))
+        Path(out).write_text(json.dumps(data, ensure_ascii=False, indent=1, default=str), encoding="utf8")
+        passed = not data["wrong"]
+    print(f"這次送出 {gate.sent} 次，累計 {len(gate.rows)}/{TOTAL}", gate.stopped and f"；停止：{gate.stopped}")
+    return passed and not gate.stopped
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf8", line_buffering=True)
-    if sys.argv[1] == "promise":
-        passed = promise(*map(int, sys.argv[2:]))
-    elif sys.argv[1] == "plan":
-        passed = plan(*sys.argv[2:])
-    elif sys.argv[1] == "judge":
-        passed = judge(*sys.argv[2:])
-    else:
-        print("六欄模型", shared_appraiser().warm_up() or "正常")
-        passed = asyncio.run(reply())
-    raise SystemExit(int(not passed))
+    raise SystemExit(int(not main(sys.argv[1:])))

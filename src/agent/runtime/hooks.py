@@ -11,6 +11,8 @@ class AfterReply:
         self.organize = organize
         self.pending = []
         self.calls = 0
+        # 最近一次失敗的類型與模型原始輸出，只供紀錄。
+        self.error = self.raw = ""
 
     def register(self, at, text):
         self.pending.append((at, text))
@@ -22,7 +24,8 @@ class AfterReply:
             async with asyncio.timeout(10):
                 result = await run_background(self.organize, ask)
         except Exception as exc:
-            logging.getLogger(__name__).warning("編排失敗 %s", type(exc).__name__)
+            self.error, self.raw = type(exc).__name__, getattr(exc, "raw", "")
+            logging.getLogger(__name__).warning("編排失敗 %s", self.error)
             return None
         self.pending.clear()
         return result

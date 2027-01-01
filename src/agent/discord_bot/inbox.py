@@ -113,6 +113,8 @@ class Inbox(Loop):
                 s.event("dialogue.user_returned")
                 s.audit("ready")
                 s.refresh()
+                # 離線期間錯過的安排在這裡有了結局，立刻存檔。
+                await s.commit()
             return True
         if item == "busy":
             await s.notice("佇列已滿，請稍後重送。")

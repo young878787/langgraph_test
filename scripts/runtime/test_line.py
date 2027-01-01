@@ -11,7 +11,6 @@ from unittest.mock import patch
 from support import MARK, ROOT, beats_due, interrupt, running, spoken
 
 from agent import history_store
-from agent.affect.expression import HIGH, LOW, MIDDLE
 from agent.events import life, line
 from agent.events.line import Beat, Line, Said
 from agent.perception import rushia_appraisal
@@ -27,15 +26,9 @@ from scripts.chat.support import FakeAppraiser
 PROMISE = "累就靠著，我不動。\n\n等等閉眼休息十分鐘，我守著。"
 QUOTE = "等等閉眼休息十分鐘，我守著。"
 HOURS = (23, 7)
-# 三段真實對話每一輪的收訊與送達時刻，以第一則為 0 的秒數。
-TALKS = {
-    "12/30 白天": ((0, 2.9), (15.9, 18.3), (7595.6, 7599.3), (7611.9, 7614.6), (7639.2, 7641.9),
-                 (8146.4, 8149.5), (9538.8, 9541.5), (9746.1, 9748.5), (9773.0, 9775.2)),
-    "12/30 晚上": ((0, 3.7), (70.8, 74.4), (95.6, 98.6), (111.0, 113.8), (121.9, 124.8),
-                 (136.5, 139.6), (284.2, 287.6), (417.4, 421.5), (430.9, 433.9)),
-    "12/31": ((0, 2.5), (18.8, 23.7), (42.1, 44.4), (119.4, 122.7), (285.2, 287.7),
-              (308.4, 311.2), (321.8, 324.2), (466.5, 469.5), (481.7, 484.2)),
-}
+# 一段真實對話每一輪的收訊與送達時刻，以第一則為 0 的秒數。
+TALK = ((0, 2.5), (18.8, 23.7), (42.1, 44.4), (119.4, 122.7), (285.2, 287.7),
+        (308.4, 311.2), (321.8, 324.2), (466.5, 469.5), (481.7, 484.2))
 
 
 def replies(text):
@@ -55,7 +48,7 @@ class Reported(unittest.IsolatedAsyncioTestCase):
             self.assertIn(QUOTE, run.lines[0][1][-1]["content"])
 
     async def test_g4_every_line_sees_the_conversation(self):
-        with running(limit=3) as run:
+        with running(beats=3) as run:
             await run.session.handle("我中午吃滷肉飯")
             await run.until((await beats_due(run))[-1])
             self.assertEqual(len(run.lines), 3)
@@ -74,23 +67,23 @@ class Reported(unittest.IsolatedAsyncioTestCase):
     async def test_g7_line_says_why_she_speaks(self):
         with running() as run:
             await run.session.handle("嗨")
-            planner(run, lambda ask: plan(beat("說書", note="露西亞翻過一頁")))
+            planner(run, lambda ask: plan(beat("說書", note="這頁看了三遍都沒進去")))
             await run.until((await beats_due(run))[0])
             shown = [text for text in run.printed if "💬" in text]
             self.assertEqual(len(shown), 1)
-            self.assertRegex(shown[0], "^\n(過了一會兒|[12] 分鐘後) · 露西亞翻過一頁\n")
+            self.assertRegex(shown[0], "^\n(過了一會兒|[12] 分鐘後) · 這頁看了三遍都沒進去\n")
 
 
-def beat(do="看書", pace="normal", note=""):
-    return dict(pace=pace, do=do, note=note)
+def beat(do="看書", slot="short", note=""):
+    return dict(slot=slot, do=do, note=note)
 
 
-def adopt(state, plan, now=START, most=3, seed=1):
-    return line.adopt(state, plan, now, HOURS, most, random.Random(seed))
+def adopt(state, plan, now=START, seed=1):
+    return line.adopt(state, plan, now, HOURS, random.Random(seed))
 
 
-def plan(*beats, quiet=False, promises=(), thread="露西亞在看書"):
-    return dict(quiet=quiet, thread=thread, promises=list(promises), beats=list(beats))
+def plan(*beats, quiet=False, busy=False, promises=(), thread="露西亞在看書"):
+    return dict(quiet=quiet, busy=busy, thread=thread, promises=list(promises), beats=list(beats))
 
 
 class Rules(unittest.TestCase):
@@ -103,40 +96,33 @@ class Rules(unittest.TestCase):
         item = dict(id=0, what="叫醒對方", quote=QUOTE, minutes=10, status="open")
         return adopt(state or self.state, plan(promises=[{**item, **changes}]), now)
 
-    def test_pace_becomes_seconds(self):
-        """V2、V4：秒數落在該節奏的那三分之一，後一拍不比前一拍短，同一種子結果相同。"""
-        parts = dict(soon=(45, 90), normal=(90, 135), later=(135, 180))
-        for pace in ("soon", "normal", "later", None, 45, ["soon"], "SOON"):
-            low, high = parts.get(pace if type(pace) is str else "", (90, 135))
+    def test_slot_becomes_due_time(self):
+        """V1：排定時就有到期時刻，和上一句的間隔落在所選時段；時段不必由短到長，同一種子結果相同。"""
+        for slots in (*itertools.product(line.SLOTS, repeat=3), ("long",), ("mid",)):
             seen = set()
-            for seed in range(100):
-                with self.subTest(pace=pace, seed=seed):
-                    state, reasons = adopt(self.state, plan(beat(pace=pace)), seed=seed)
-                    self.assertTrue(low <= state.beats[0].after <= high)
-                    self.assertEqual(reasons, [] if pace in line.PACES else ["拍的節奏不符"])
-                    self.assertEqual(adopt(self.state, plan(beat(pace=pace)), seed=seed)[0], state)
-                    seen.add(state.beats[0].after)
-            self.assertGreater(len(seen), 20)
-        for paces in itertools.product(line.PACES, repeat=3):
             for seed in range(40):
-                state, _ = adopt(self.state, plan(*(beat(pace=p) for p in paces)), seed=seed)
-                afters = [b.after for b in state.beats]
-                self.assertEqual(afters, sorted(afters))
-                for after, (low, high) in zip(afters, line.RANGES, strict=True):
-                    self.assertTrue(low <= after <= high)
+                state, reasons = adopt(self.state, plan(*(beat(slot=s) for s in slots)), seed=seed)
+                self.assertEqual(reasons, [])
+                self.assertEqual(tuple(b.slot for b in state.beats), slots)
+                for last, item in itertools.pairwise((START, *state.beats)):
+                    low, high = line.SLOTS[item.slot]
+                    self.assertTrue(low <= item.due - getattr(last, "due", last) <= high)
+                self.assertEqual(adopt(self.state, plan(*(beat(slot=s) for s in slots)), seed=seed)[0], state)
+                seen.add(state.beats[0].due)
+            self.assertGreater(len(seen), 15)
+        for slot in (None, 45, ["short"], "SHORT", "normal"):
+            state, reasons = adopt(self.state, plan(beat(slot=slot)))
+            self.assertEqual((state.beats[0].slot, reasons), ("mid", ["拍的時段不符"]))
 
-    def test_limit(self):
-        """V8：低、中、高最多 1、2、3 拍，也不超過本段輪數；被說安靜後從 1 拍重新開始。"""
-        for wants, most in ((LOW, 1), (MIDDLE, 2), (HIGH, 3)):
-            for turns in range(1, 12):
-                self.assertEqual(line.limit(wants, turns), min(most, turns))
-        for most in (1, 2, 3):
-            state, reasons = adopt(self.state, plan(*[beat()] * 5), most=most)
-            self.assertEqual((len(state.beats), reasons), (most, ["超過上限"]))
-        long = replace(self.state, turns=20)
-        quiet, reasons = adopt(long, plan(beat(), quiet=True))
-        self.assertEqual((quiet.since, quiet.beats, reasons), (None, (), ["要求安靜"]))
-        self.assertEqual(line.limit(HIGH, line.replied(quiet, START, "嗯。").turns), 1)
+    def test_count_is_up_to_the_planner(self):
+        """V2：第一輪就能排三拍，超過只取三拍；很忙或要求安靜時不排。"""
+        for turns in (1, 2, 20):
+            for count in (1, 2, 3, 5):
+                state, reasons = adopt(replace(self.state, turns=turns), plan(*[beat()] * count))
+                self.assertEqual((len(state.beats), reasons), (min(count, 3), ["超過上限"] * (count > 3)))
+        for changes, reason in ((dict(busy=True), "對方很忙"), (dict(quiet=True), "要求安靜")):
+            state, reasons = adopt(self.state, plan(beat(), **changes))
+            self.assertEqual((state.since, state.beats, reasons), (None, (), [reason]))
 
     def test_ends_after_the_last_beat(self):
         state, _ = adopt(self.state, plan(beat(), beat()))
@@ -150,11 +136,11 @@ class Rules(unittest.TestCase):
         """V10：舊版說滿三拍、等著續編，或承諾後還排了拍的存檔，載入後短線直接結束。"""
         old = Line(since=START, turns=9, planned=True, thread="看書")
         promise = line.Promise("叫醒", QUOTE, START, START + 600)
-        beats = tuple(Beat(after, "看書") for after in (900, 1800, 2700))
+        beats = tuple(Beat(START + after, "看書") for after in (900, 1800, 2700))
         for state in (replace(old, step=18, beats=beats), replace(old, step=18), replace(old, step=2),
                       replace(old, step=1, beats=beats[:1], promises=(promise,))):
-            result, reasons = line.tidy(state, START + 1, HOURS, skip=True)
-            self.assertEqual((result.since, result.beats, reasons), (None, (), ["舊的安排結束"]))
+            result, reason = line.tidy(state, START + 1, HOURS, skip=True)
+            self.assertEqual((result.since, result.beats, reason), (None, (), "舊的安排結束"))
             self.assertEqual((result.promises, result.turns), (state.promises, 9))
 
     def test_promise_at_clock_time(self):
@@ -263,17 +249,17 @@ class Rules(unittest.TestCase):
         night = datetime(2026, 12, 23, 22, 50).timestamp()
         for after, kept in ((599, True), (601, False)):
             with self.subTest(after=after):
-                state = Line(since=night, planned=True, beats=(Beat(after, "看書"),))
-                state, reasons = line.tidy(state, night + 1, HOURS, skip=True)
-                self.assertEqual((bool(state.beats), reasons), (kept, [] if kept else ["睡眠"]))
+                state = Line(since=night, planned=True, beats=(Beat(night + after, "看書"),))
+                state, reason = line.tidy(state, night + 1, HOURS, skip=True)
+                self.assertEqual((bool(state.beats), reason), (kept, "" if kept else "睡眠"))
 
     def test_bad_items_are_skipped(self):
         bad = [None, 3, "x", [], {}, dict(id="1"), dict(id=0, quote=5)]
-        state, reasons = adopt(self.state, plan(None, 3, dict(pace="soon"), promises=bad))
+        state, reasons = adopt(self.state, plan(None, 3, dict(slot="short"), promises=bad))
         self.assertEqual((state.promises, state.beats, state.since), ((), (), None))
         self.assertEqual((len(reasons), reasons[-1]), (11, "沒有可用的拍"))
         state, _ = adopt(self.state, plan(None, beat()))
-        self.assertLessEqual(state.beats[0].after, 135)
+        self.assertLessEqual(state.beats[0].due, START + 180)
 
     def test_asks_and_appointments(self):
         for text, asked in (
@@ -301,28 +287,24 @@ class Rules(unittest.TestCase):
             self.assertEqual(line.makes_appointment(text), new, text)
 
     def test_note(self):
-        for note in ("露西亞闔上書", "露西亞張開手臂，讓對方靠過來", "露西亞把下巴擱在對方肩上",
-                     "露西亞的手還勾著對方衣角", "露西亞偏頭看對方的螢幕", "露西亞替對方拉好毯子"):
-            self.assertEqual(line.note_reason(note, "露西亞翻書"), "", note)
+        for note in ("耳朵熱了一下，遊戲都按錯", "身子往你那側靠，布丁都忘了吃。", "其他的都不想管", "我裝沒注意到",
+                     "吉他擱著沒彈", "字" * 40):
+            self.assertEqual(line.note_reason(note, "書翻不下去"), "", note)
         for note, previous in (
             ("", ""),
             ("  ", ""),
-            ("字" * 31, ""),
+            ("字" * 41, ""),
             ("第一行\n第二行", ""),
             ("露西亞看著你", ""),
-            ("露西亞看著妳", ""),
-            ("對方睡著了", ""),
-            ("露西亞看著對方睡著", ""),
-            ("露西亞聽見對方打字", ""),
-            ("露西亞縮起腳，對方靠著她", ""),
-            ("露西亞的手還被對方圈著", ""),
-            ("現在對方在打字", ""),
-            ("露西亞說「醒醒」", ""),
-            ("露西亞說“醒醒”", ""),
-            ("露西亞等時間到", ""),
+            ("想讓對方靠過來", ""),
+            ("他怎麼還不回", ""),
+            ("她才沒有在等", ""),
+            ("好想說「醒醒」", ""),
+            ("好想說“醒醒”", ""),
+            ("等時間到", ""),
             ("過了十分鐘", ""),
-            ("露西亞 checking", ""),
-            ("露西亞闔上書", "露西亞闔上書"),
+            ("一直 checking", ""),
+            ("書翻不下去", "書翻不下去"),
         ):
             with self.subTest(note):
                 self.assertTrue(line.note_reason(note, previous))
@@ -338,28 +320,36 @@ class Rules(unittest.TestCase):
 
     def test_saved_line(self):
         state, _ = adopt(self.state, plan(beat("a", note="b")))
-        state = replace(state, promises=self.promise()[0].promises, dropped=(Beat(45, "c"),))
+        state = replace(state, promises=self.promise()[0].promises, dropped=("c",))
         data = json.loads(json.dumps(asdict(state)))
         self.assertEqual(store.parse_line(data), state)
-        old = {k: v for k, v in data.items() if k != "dropped"}
-        self.assertEqual(store.parse_line(old), replace(state, dropped=()))
+        # 舊存檔的拍記的是離上一句幾秒，被中斷的存整拍，更舊的沒有那一欄。
+        old = {**data, "dropped": [dict(after=45, do="c", note="d")],
+               "beats": [dict(after=60, do="a", note="b"), dict(after=300.5, do="a", note="")]}
+        parsed = store.parse_line(old)
+        self.assertEqual([b.due for b in parsed.beats], [START + 60, START + 360.5])
+        self.assertEqual((parsed.promises, parsed.dropped), (state.promises, ("c",)))
+        del old["dropped"]
+        self.assertEqual(store.parse_line(old).dropped, ())
         for key, value in dict(
             since="x", step=-1, thread=None, planned=1, beats=[{}], promises=[dict(a=1)],
-            dropped=[dict(after="x", do="c")],
+            dropped=[3],
         ).items():
             with self.subTest(key), self.assertRaises((ValueError, TypeError)):
                 store.parse_line({**data, key: value})
 
     def test_parse(self):
         good = dict(quiet=False, changes=[], thread="她在看书\n<b>", promises=[])
-        good["beats"] = [beat("看书", note="露西亚翻书")]
+        good["beats"] = [beat("看书", note="书翻不下去")]
         parsed, tracks = organize.parse(json.dumps(good), [], [])
         self.assertEqual((parsed["thread"], tracks), ("她在看書 b", []))
-        self.assertEqual(parsed["beats"][0]["do"], "看書")
+        self.assertEqual((parsed["beats"][0]["do"], parsed["beats"][0]["note"]), ("看書", "書翻不下去"))
+        for busy, kept in ((True, True), (False, False), (None, False), ("true", False)):
+            self.assertIs(organize.parse(json.dumps({**good, "busy": busy}), [], [])[0]["busy"], kept)
         for changes in (
             dict(quiet=1),
             dict(beats=None),
-            dict(beats=[dict(pace="soon")]),
+            dict(beats=[dict(slot="short")]),
             dict(promises=None),
             dict(changes={}),
         ):
@@ -372,11 +362,11 @@ class Rules(unittest.TestCase):
 
     def test_request_never_has_old_notes(self):
         state, _ = self.promise(note="獨特旁白")
-        state = replace(state, dropped=(Beat(45, "原本的方向", "獨特旁白"),))
-        ask = organize.Ask(START, [(START, "嗨")], [], state, "看書", 2, (("對方", "嗨"), ("露西亞", "嗯。")))
+        state = replace(state, dropped=("原本的方向",))
+        ask = organize.Ask(START, [(START, "嗨")], [], state, "看書", 0.82, (("對方", "嗨"), ("露西亞", "嗯。")))
         body = organize.request(ask)[1]["content"]
         self.assertNotIn("獨特", body)
-        for text in (QUOTE, "原本的方向", '"上限": 2', "對方：嗨", "露西亞：嗯。"):
+        for text in (QUOTE, "原本的方向", '"互動意願": 0.82', "對方：嗨", "露西亞：嗯。"):
             self.assertIn(text, body)
 
     def test_prompt_keeps_six_lines(self):
@@ -400,13 +390,13 @@ def planner(run, make):
 
 class Behaviour(unittest.IsolatedAsyncioTestCase):
     async def test_ends_then_contact(self):
-        """V1、V5：說一句後離開 24 小時，最多三句，不再編排，之後由長聯絡接手。"""
+        """V1：排幾拍就說幾拍，間隔都在所選時段，不再編排，說完由長聯絡接手。"""
         counts = set()
         for seed in range(12):
-            with self.subTest(seed=seed), running(limit=3) as run:
+            with self.subTest(seed=seed), running() as run:
                 rng = run.session.rng = random.Random(seed)
-                beats = [beat(pace=rng.choice(line.PACES)) for _ in range(seed % 4)]
-                planner(run, lambda ask, beats=beats: plan(*beats))
+                slots = [rng.choice([*line.SLOTS]) for _ in range(seed % 4)]
+                planner(run, lambda ask, slots=slots: plan(*(beat(slot=s) for s in slots)))
                 run.now = start = datetime(2026, 12, 24, 8).timestamp()
                 await run.session.handle("早")
                 await run.until(start + 24 * 3600)
@@ -415,59 +405,40 @@ class Behaviour(unittest.IsolatedAsyncioTestCase):
                 counts.add(len(times))
                 self.assertEqual(names[: len(times) + 1], ["life.silence_due"] * len(times) + ["life.contact_due"])
                 self.assertEqual((names.count("life.silence_due"), run.session.hook.calls), (seed % 4, 1))
-                self.assertTrue(not times or spacing(times, start))
+                self.assertTrue(not times or spacing(times, start, slots))
                 contact = run.auto[len(times)][0]
                 self.assertTrue(3 * 3600 <= contact - start <= 12 * 3600)
                 reasons = [r for _, r in run.session.decisions]
                 self.assertEqual("編排選擇安靜" in reasons, not times)
         self.assertEqual(counts, {0, 1, 2, 3})
 
-    async def test_replay_of_a_real_day(self):
-        """V3：12/31 的對話，AI 每次都排滿時，最後一句之後仍最多三次，間隔不來回。"""
+    async def test_single_long_beat(self):
+        """12/31 晚上她說完一句就沒有下文：只排一拍時，也能隔 10～20 分鐘才說。"""
         with running() as run:
-            planner(run, lambda ask: plan(*[beat(pace="later")] * 3))
+            planner(run, lambda ask: plan(beat(slot="long")))
+            await run.session.handle("嗨")
+            await run.until(START + 1300)
+            self.assertEqual(len(run.auto), 1)
+            self.assertTrue(600 <= run.auto[0][0] - START <= 1200)
+
+    async def test_replay_of_a_real_day(self):
+        """每則訊息都取消前一次的安排，最後一句之後仍最多三次。"""
+        with running() as run:
+            planner(run, lambda ask: plan(*[beat(slot="mid")] * 3))
             begin = run.now = datetime(2026, 12, 24, 10, 12).timestamp()
-            for _, sent in TALKS["12/31"]:
+            for _, sent in TALK:
                 await run.until(begin + sent)
                 await run.session.handle("嗯嗯")
             start, count = run.now, len(run.auto)
+            self.assertFalse(count)
             await run.until(start + 12 * 3600)
-            after = run.auto[count:]
-            times = [at for at, name, _ in after if name == "life.silence_due"]
-            self.assertTrue(spacing(times, start))
-            self.assertEqual(after[len(times)][1], "life.contact_due")
-
-    def test_density(self):
-        """V12：互動意願一律當成高，拍數與節奏用真實模型的分佈抽樣，不會太密。"""
-        numbers = [0] * 3 + [1] * 13 + [2] * 9
-        paces = [[0] * 9 + [1] * 10 + [2] * 3, [1] * 7 + [2] * 2]
-
-        def simulate(talk, rng):
-            state, out, last = Line(), [], None
-            ends = [got for got, _ in talk[1:]] + [talk[-1][1] + 6 * 3600]
-            for (got, sent), end in zip(talk, ends, strict=True):
-                if last is not None and got - last >= 3 * 3600:
-                    state = line.forget(state)
-                state = line.replied(line.heard(state, got), sent, "嗯。")
-                beats = [beat(pace=line.PACES[rng.choice(p)]) for p in paces[: rng.choice(numbers)]]
-                state, _ = line.adopt(state, plan(*beats), sent, HOURS, line.limit(HIGH, state.turns), rng)
-                while (coming := line.upcoming(state)) and coming[1] < end:
-                    out.append(coming[1])
-                    state = line.take(state, *coming)
-                last = sent
-            return len(out), max((sum(a <= b < a + 600 for b in out) for a in out), default=0)
-
-        for name, talk in TALKS.items():
-            totals, peaks = zip(*(simulate(talk, random.Random(i)) for i in range(500)), strict=True)
-            total, peak = (sorted(x)[475] for x in (totals, peaks))
-            print(f"\n{name}：總句數 P95 {total}、十分鐘最多 P95 {peak}")
-            self.assertLessEqual(peak, 4)
-            if name == "12/31":
-                self.assertLessEqual(total, 5)
+            times = [at for at, name, _ in run.auto if name == "life.silence_due"]
+            self.assertTrue(spacing(times, start, ["mid"] * 3))
+            self.assertEqual(run.auto[len(times)][1], "life.contact_due")
 
     async def test_restart_keeps_times(self):
         """V4：排好後重啟，到期時刻不變，也不重新編排。"""
-        with running(limit=3) as run:
+        with running(beats=3) as run:
             await run.session.handle("嗨")
             times = await beats_due(run)
             for at in times:
@@ -479,7 +450,7 @@ class Behaviour(unittest.IsolatedAsyncioTestCase):
 
     async def test_interrupted_beats_are_reviewed_once(self):
         """V6：被中斷的拍只給下一次編排看一次，沒被沿用就不會說。"""
-        with running(limit=3) as run:
+        with running(beats=3) as run:
             asks = []
 
             def make(ask):
@@ -502,7 +473,7 @@ class Behaviour(unittest.IsolatedAsyncioTestCase):
             await run.until(START + 7000)
             self.assertEqual([(at - START, name) for at, name, _ in run.auto], [(600, "life.promise_due")])
             shown = [t for t in run.printed if "💬" in t]
-            self.assertTrue(shown[0].startswith("\n10 分鐘後 · 露西亞闔上書\n"))
+            self.assertTrue(shown[0].startswith("\n10 分鐘後 · 書早就闔上了，一直在看你\n"))
 
     async def test_saved_before_shown(self):
         """顯示當下中斷也不會重說：存檔裡已經扣掉這筆承諾。"""
@@ -572,17 +543,17 @@ class Behaviour(unittest.IsolatedAsyncioTestCase):
 
     async def test_replies_know_the_situation(self):
         with running() as run:
-            planner(run, lambda ask: plan(beat("說茶涼了", note="茶杯不冒煙了"), thread="露西亞在喝茶"))
+            planner(run, lambda ask: plan(beat("說茶涼了", note="茶都忘了喝"), thread="露西亞在喝茶"))
             await run.session.handle("嗨")
             await run.until((await beats_due(run))[0])
             await run.session.handle("原來你也喝茶")
             thought = run.answers[-1][1]["thought"]
             self.assertIn("露西亞在喝茶；露西亞剛才：說茶涼了", thought)
-            self.assertNotIn("茶杯不冒煙了", thought)
+            self.assertNotIn("茶都忘了喝", thought)
 
     async def test_note_never_reaches_memory(self):
         """V10：旁白只在畫面出現一次。"""
-        unique = "露西亞轉著獨一無二的筆"
+        unique = "獨一無二的筆轉了又轉"
         with running() as run:
             asks, prompts = [], []
             planner(
@@ -623,19 +594,18 @@ class Behaviour(unittest.IsolatedAsyncioTestCase):
                 return "露西亞壞掉了" if len(run.lines) == 2 else None
             return None
 
-        with running(say, limit=3) as run:
-            notes = ("露西亞翻過一頁", "露西亞喝茶", "對方睡著了")
+        with running(say, beats=3) as run:
+            notes = ("這頁看了三遍", "茶都忘了喝", "對方睡著了")
             planner(run, lambda ask: plan(*(beat(note=note) for note in notes)))
             await run.session.handle("嗨")
             self.assertNotIn("·", run.printed[-1])
-            await beats_due(run)
-            first, second, third = (b.after for b in run.session.line.beats)
+            first, _, third = await beats_due(run)
             await run.until(START + 3600)
             notes = [t.split("\n")[1] for t in run.printed if "💬" in t]
             # 第一拍備稿用了 40 秒，晚了 30 秒說出口；第二拍被擋，時間接著上一則看得到的訊息算。
-            self.assertEqual(notes, [line.elapsed(first + 30) + " · 露西亞翻過一頁", line.elapsed(second + third)])
+            self.assertEqual(notes, [line.elapsed(first + 30 - START) + " · 這頁看了三遍", line.elapsed(third - first - 30)])
             self.assertNotIn("露西亞正在", "".join(run.printed))
-            self.assertIn("旁白退回：描述對方", [r for _, r in run.session.decisions])
+            self.assertIn("旁白退回：用詞不符", [r for _, r in run.session.decisions])
 
     async def test_message_while_planning_keeps_her_words(self):
         """編排被新訊息取消後，上一句的承諾仍由下一次編排抓到。"""
@@ -692,7 +662,7 @@ class Week(unittest.TestCase):
                 for s in ask.line.said
                 if s.text in made
             ]
-            beats = [beat(pace=rng.choice(line.PACES)) for _ in range(rng.randint(0, 4))]
+            beats = [beat(slot=rng.choice([*line.SLOTS])) for _ in range(rng.randint(0, 4))]
             return (
                 plan(*beats, quiet=quiet, promises=promises),
                 update(ask.tracks, [], ask.lines),
@@ -715,10 +685,9 @@ class Week(unittest.TestCase):
                     now, session = run.now, run.session
                     for p in session.line.promises:
                         open_promises[p.quote] = p.due
-                    afters = [b.after for b in session.line.beats]
-                    self.assertEqual(afters, sorted(afters))
-                    for after, (low, high) in zip(afters, line.RANGES[session.line.step :], strict=False):
-                        self.assertTrue(low <= after <= high)
+                    for last, item in itertools.pairwise(session.line.beats):
+                        low, high = line.SLOTS[item.slot]
+                        self.assertTrue(low <= item.due - last.due <= high)
                     self.assertFalse(
                         on
                         and not session.life.asleep

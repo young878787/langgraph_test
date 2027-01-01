@@ -24,6 +24,7 @@ flowchart TD
     Session --> Sender
     Session --> Database["discord_bot.database"]
     Database --> Postgres["postgres"]
+    Audit --> Postgres
     Sender --> Database
     Main --> Scenarios["scenarios"]
     Main --> HistoryStore["history_store"]

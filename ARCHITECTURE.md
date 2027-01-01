@@ -9,10 +9,10 @@
 | 層 | 位置 | 職責 |
 |---|---|---|
 | 入口 | `main.py`、`scripts/replay_pipeline.py` | 選單、顯示、存檔、紀錄、重播 |
-| Discord 私訊 | `src/agent/discord_bot/` | 本人私訊、Gateway、送件、PostgreSQL 與日誌。見[手冊](docs/guides/discord-text-server.md)及 [ADR 0012](docs/decisions/0012-discord-text.md) |
+| Discord 私訊 | `src/agent/discord_bot/` | 本人私訊、Gateway、送件、PostgreSQL 裡的對話、安排與運行紀錄。見[手冊](docs/guides/discord-text-server.md)、[ADR 0012](docs/decisions/0012-discord-text.md) 及 [ADR 0017](docs/decisions/0017-schedule-in-database.md) |
 | 資料庫 | `src/agent/postgres.py`、`migrations/` | 連線、單一寫入者鎖、Alembic 結構版本。見[部署手冊](docs/guides/deploy.md#資料庫)及 [ADR 0015](docs/decisions/0015-postgres-storage.md) |
 | 圖 | `src/agent/graph.py`、`src/agent/nodes/` | `appraise → respond → writeback`，Discord 在 respond 後加 delivery，兩路共用回寫 |
-| 生命週期 | `src/agent/events/`、`src/agent/tracking/`、`src/agent/runtime/` | 作息、情境線與承諾的核對、背景編排、主動發話與存檔。見 [ADR 0013](docs/decisions/0013-continuous-scene-line.md)、[ADR 0016](docs/decisions/0016-short-line-ends.md) |
+| 生命週期 | `src/agent/events/`、`src/agent/tracking/`、`src/agent/runtime/` | 作息、情境線與承諾的核對、背景編排、主動發話與存檔。見 [ADR 0013](docs/decisions/0013-continuous-scene-line.md)、[ADR 0016](docs/decisions/0016-short-line-ends.md)、[ADR 0017](docs/decisions/0017-schedule-in-database.md) |
 | 情緒引擎 | `src/agent/affect/` | 六欄的累積、消退、破防、表達與提示詞；純計算 |
 | 本機感知 | `src/agent/perception/` | 六欄推論；語音辨識、判停、語音情緒（尚未接前端） |
 | LLM | `src/agent/llm/` | vLLM／Google／mock 串流與輸出整理 |

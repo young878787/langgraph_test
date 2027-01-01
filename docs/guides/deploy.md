@@ -23,7 +23,7 @@
 
 ```bash
 .venv/bin/alembic current                    # 目前版本
-.venv/bin/alembic revision --rev-id 0002 -m "add notes"   # 新增遷移，編號接續，在 upgrade() 手寫 SQL
+.venv/bin/alembic revision --rev-id 0003 -m "add notes"   # 新增遷移，編號接續，在 upgrade() 手寫 SQL
 .venv/bin/alembic upgrade head               # 手動升級，先停服務
 pg_restore --clean --if-exists -d "$DATABASE_URL" data/backup/<檔名>   # 還原，先停服務
 ```
@@ -49,7 +49,7 @@ PostgreSQL 停止時服務會結束，每 60 秒重試，10 分鐘內 5 次後�
 ```bash
 systemctl --user status rushia-discord
 journalctl --user -u rushia-discord -n 50
-tail -n 20 logs/runtime/discord.log
+psql -d langgraph_test -c "SELECT to_timestamp(at), event, turn, data FROM events ORDER BY id DESC LIMIT 20"
 systemctl --user stop rushia-discord      # 停止服務
 ```
 

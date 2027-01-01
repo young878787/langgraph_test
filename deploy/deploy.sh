@@ -51,12 +51,14 @@ for _ in $(seq 60); do
     if [[ $state != active || $restarts != 0 ]]; then
         break
     fi
-    if "$py" -c 'import json, sys
-rows = (json.loads(line) for line in open("logs/runtime/discord.log", encoding="utf-8"))
-raise SystemExit(not any(r["event"] == "ready" and r["at"] >= float(sys.argv[1]) for r in rows))' "$since" 2>/dev/null; then
+    if "$py" -c 'import os, sys, dotenv, psycopg
+dotenv.load_dotenv(".env")
+with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5) as db:
+    row = db.execute("SELECT 1 FROM events WHERE event = %s AND at >= %s LIMIT 1", ("ready", float(sys.argv[1]))).fetchone()
+raise SystemExit(row is None)' "$since" 2>/dev/null; then
         echo "服務已連上 Discord"
         exit 0
     fi
 done
-echo "::error::服務沒有連上 Discord，在主機上看 journalctl --user -u $unit 與 logs/runtime/discord.log"
+echo "::error::服務沒有連上 Discord，在主機上看 journalctl --user -u $unit 與資料庫的 events 表"
 exit 1

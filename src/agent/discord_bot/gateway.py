@@ -25,7 +25,6 @@ from .session import BotSession
 
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data" / "discord"
-LOG = ROOT / "logs" / "runtime" / "discord.log"
 
 
 def settings():
@@ -154,7 +153,7 @@ def run():
     try:
         token, owner, config, database = settings()
         with exclusive(DATA):
-            audit = Audit(LOG)
+            audit = Audit(database)
             sink = logger.error_sink.set(lambda kind: audit("error", error=kind))
             try:
                 asyncio.run(serve(token, owner, config, database, audit))
