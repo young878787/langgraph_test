@@ -24,7 +24,7 @@ ADR 只記「為什麼」。**專案目標與邊界看 `docs/guides/project-cont
 | [0014](0014-discord-no-consent-gate.md) | Discord 不設主動聯絡開關 | 採用 | 聊天、生命週期 | — | `test:scripts/discord/test_bot.py` |
 | [0015](0015-postgres-storage.md) | 持久資料存 PostgreSQL，結構由 Alembic 管理 | 採用 | 保存、部署 | — | `test:scripts/discord/test_postgres.py`、`test:scripts/discord/test_database.py` |
 | [0016](0016-short-line-ends.md) | 沉默時最多再說三次就交給長聯絡，次數由互動意願與 AI 共同決定 | 採用 | 生命週期、聊天、情緒 | [0017](0017-schedule-in-database.md) 第 1、3、7 條 | `test:scripts/runtime/test_line.py`、`test:scripts/affect/test_engine.py` |
-| [0017](0017-schedule-in-database.md) | 開口的次數與時段交給 AI，每筆安排與結局都存進資料庫 | 採用 | 生命週期、聊天、保存 | — | `test:scripts/runtime/test_line.py`、`test:scripts/discord/test_database.py`、`test:scripts/discord/test_postgres.py` |
+| [0017](0017-schedule-in-database.md) | 開口的次數與時段交給 AI，每筆安排與結局都存進資料庫 | 採用 | 生命週期、聊天、保存 | — | `test:scripts/runtime/test_line.py`、`test:scripts/discord/test_database.py`、`test:scripts/discord/test_schedule.py`、`test:scripts/discord/test_postgres.py` |
 
 ## 引用寫法
 
