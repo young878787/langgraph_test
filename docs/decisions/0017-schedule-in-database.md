@@ -2,7 +2,7 @@
 
 - 狀態：採用（修改 [0012](0012-discord-text.md) 第 3 條、[0013](0013-continuous-scene-line.md) 第 4 條、[0016](0016-short-line-ends.md) 第 2、3、6 條）
 - 日期：2027-01-01
-- 來源：[計畫書](../plans/active/2027-01-01-db-schedule.md)「使用者意圖」、§0、§1；使用者 2027-01-01 的決定
+- 來源：[計畫書](../plans/completed/2027-01-01-db-schedule.md)「使用者意圖」、§0、§1；使用者 2027-01-01 的決定
 
 ## 背景
 
