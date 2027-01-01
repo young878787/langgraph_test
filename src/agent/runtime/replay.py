@@ -22,6 +22,8 @@ from agent.tracking.tracks import update
 from .loop import Loop, Session
 
 START = datetime(2026, 12, 23, 21).timestamp()
+# 替身每次編排的時段。
+SLOTS = tuple(line.SLOTS)
 
 
 class Replies(MockProvider):
@@ -67,24 +69,21 @@ def fixture(ask):
         CASES["L2"][3],
     }
     promises = [
-        dict(what="叫醒休息的對方", quote=quote, minutes=10, note="露西亞闔上書")
+        dict(what="叫醒休息的對方", quote=quote, minutes=10, note="書早就闔上了，一直在看你")
         for s in ask.line.said
         for quote in re.findall(r"[^。\n]*休息十分鐘[^。\n]*。", s.text)
         if s.fresh
     ]
-    plan = simple_plan(ask, quiet=quiet, promises=promises)
+    plan = simple_plan(ask, quiet=quiet, promises=promises, slots=SLOTS)
     return plan, update(tracks, changes, ask.lines)
 
 
-def spacing(times, start):
-    """最多三拍，每一拍和上一句的間隔都在允許範圍內，而且後一拍不比前一拍短。"""
+def spacing(times, start, slots=()):
+    """最多三拍，每一拍和上一句的間隔都在所選的時段內；沒給時段就只看總範圍。"""
     gaps = [b - a for a, b in zip([start, *times], times, strict=False)]
-    return (
-        0 < len(gaps) <= line.BEATS
-        and gaps == sorted(gaps)
-        and all(
-            low <= g <= high for g, (low, high) in zip(gaps, line.RANGES, strict=False)
-        )
+    ranges = [line.SLOTS[slot] for slot in slots] or [(line.SLOTS["short"][0], line.SLOTS["long"][1])] * line.BEATS
+    return 0 < len(gaps) <= line.BEATS and all(
+        low <= g <= high for g, (low, high) in zip(gaps, ranges, strict=False)
     )
 
 
@@ -211,7 +210,7 @@ class Replay:
                             self.real and not beats
                         ) or (
                             steps == [*range(1, len(steps) + 1)]
-                            and spacing([at for at, _ in beats], start)
+                            and spacing([at for at, _ in beats], start, () if self.real else SLOTS)
                         )
                     elif self.key == "S4":
                         # 只看封鎖之後說的；第一拍可能早於下一則訊息，那時還沒說別再問。

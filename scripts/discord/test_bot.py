@@ -26,8 +26,8 @@ from agent.discord_bot.database import Database, Receipt
 from agent.discord_bot.gateway import Gateway, exclusive, settings
 from agent.discord_bot.inbox import Inbox
 from agent.discord_bot.session import BotSession
-from agent.events import line
 from agent.perception.rushia_appraisal import Appraiser
+from agent.runtime import replay
 from agent.runtime.replay import Replies, START, fixture
 
 BINDING = (11, 22, 33)
@@ -70,6 +70,8 @@ class FakeSender:
 class Service(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.before = hashes()
+        # 替身每次只排一拍。
+        self.enterContext(patch.object(replay, "SLOTS", ("short",)))
         self.now = START
         self.sender = FakeSender()
         self.provider = Replies()
@@ -319,6 +321,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         await task
         self.assertFalse(self.sender.started.is_set())
         self.assertEqual(self.s.life.unanswered, 0)
+        await self.drain()
         self.assertGreater(self.s.life.contact,self.now)
 
     async def test_in_flight_finishes_once(self):
@@ -387,7 +390,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.now += 2
         await self.s.prepare()
         self.assertFalse(self.s.hook.pending)
-        self.now = self.s.line.since + self.s.line.beats[0].after - 5
+        self.now = self.s.line.beats[0].due - 5
         started = asyncio.Event()
 
         async def generating(*args):
@@ -423,11 +426,11 @@ class Service(unittest.IsolatedAsyncioTestCase):
     async def next_line(self):
         """跑到短線的下一拍剛說完；第一次會先跑完編排。"""
         await self.advance(2)
-        await self.advance(self.s.line.since + self.s.line.beats[0].after - self.now)
+        await self.advance(self.s.line.beats[0].due - self.now)
 
     def plan(self, *beats, promises=()):
         self.s.hook.organize = lambda ask: (
-            dict(quiet=False, thread="露西亞在看書", promises=list(promises), beats=list(beats)), ask.tracks)
+            dict(quiet=False, busy=False, thread="露西亞在看書", promises=list(promises), beats=list(beats)), ask.tracks)
 
     async def advance(self, seconds):
         end = self.now + seconds
@@ -445,17 +448,17 @@ class Service(unittest.IsolatedAsyncioTestCase):
 
     async def test_note_is_shown_but_never_saved(self):
         """V10：旁白和台詞同一則送出，回執、歷史、提示詞與日誌都沒有旁白。"""
-        unique = "露西亞轉著獨一無二的筆"
+        unique = "獨一無二的筆轉了又轉"
         seen = []
         generate = self.s.generate
         self.s.generate = lambda state, config: seen.append(str(state)) or generate(state, config)
         self.push(3, "嗨")
         await self.drain()
-        self.plan(dict(pace="soon", do="說筆", note=unique))
+        self.plan(dict(slot="short", do="說筆", note=unique))
         await self.next_line()
         self.assertRegex(self.sender.sent[-1], f"^-# (過了一會兒|1 分鐘後) · {unique}\n今天好嗎？$")
         self.assertEqual([m["content"] for m in self.spoken()], ["今天好嗎？"])
-        self.plan(dict(pace="soon", do="說書"))
+        self.plan(dict(slot="short", do="說書"))
         self.push(4, "你在幹嘛")
         await self.drain()
         await self.db.close()
@@ -467,12 +470,12 @@ class Service(unittest.IsolatedAsyncioTestCase):
                      str(self.s.state["conversation_history"])):
             self.assertNotIn(unique, text)
         self.assertIn(("narration", dict(plain_note=False)), self.metrics)
-        self.assertIn(("model", dict(attempts=1, purpose="organize", limit=1)), self.metrics)
+        self.assertIn(("model", dict(attempts=1, purpose="organize")), self.metrics)
 
     async def test_changed_platform_text_is_unknown(self):
         self.push(3, "嗨")
         await self.drain()
-        self.plan(dict(pace="soon", do="說筆", note="露西亞轉筆"))
+        self.plan(dict(slot="short", do="說筆", note="筆轉了又轉"))
         send = self.sender.send
 
         async def changed(*args):
@@ -521,12 +524,12 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.push(3, "嗨")
         await self.drain()
         self.s.generate = lambda *args: dict(response=f"第{self.sender.count}件事。", response_outcome="ok")
-        with patch.object(line, "limit", lambda *_: 3):
+        with patch.object(replay, "SLOTS", ("short",) * 3):
             await self.advance(10)
         for late, spoken, reason in ((20, 1, None), (60, 1, "逾期跳過")):
             self.gateway.dispatch("disconnect")
             await self.drain()
-            await self.advance(self.s.line.since + self.s.line.beats[0].after + late - self.now)
+            await self.advance(self.s.line.beats[0].due + late - self.now)
             before = len(self.reasons())
             self.gateway.dispatch("resumed")
             await self.drain()

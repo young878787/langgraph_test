@@ -159,13 +159,13 @@ class Tracks(unittest.IsolatedAsyncioTestCase):
 
     async def test_blocked_topic_never_reaches_the_line(self):
         """模型沿用帶著那件事的舊情境時，情境與方向都不採用。"""
-        with running(limit=3) as run:
+        with running(beats=3) as run:
 
             def organizer(ask):
                 changes = [dict(what="看電影", quote=t, status="blocked") for _, t in ask.lines if "別再問" in t]
                 plan = simple_plan(ask)
                 plan["thread"] = "對方要看電影"
-                plan["beats"] = [dict(pace="soon", do="問看哪部電影")] * 3
+                plan["beats"] = [dict(slot="short", do="問看哪部電影")] * 3
                 return plan, update(ask.tracks, changes, ask.lines)
 
             run.session.hook.organize = organizer

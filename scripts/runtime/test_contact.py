@@ -152,7 +152,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
         ):
             with (
                 self.subTest(start=datetime.fromtimestamp(start)),
-                running(lambda messages: None, limit=3) as run,
+                running(lambda messages: None, beats=3) as run,
             ):
                 run.now = start
                 await run.session.handle("嗨")

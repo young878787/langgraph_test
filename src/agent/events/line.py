@@ -7,10 +7,9 @@ from datetime import datetime
 
 from .life import next_hour, sleeping
 
-# 三拍各自距離上一句的秒數範圍（初值）。AI 只選節奏，秒數由這裡在範圍的三等分裡隨機取。
-RANGES = ((45, 180), (120, 600), (300, 1200))
-PACES = ("soon", "normal", "later")
-BEATS = len(RANGES)
+# 每一拍距離上一句的秒數範圍（初值）。AI 選時段，秒數由這裡在範圍內隨機取。
+SLOTS = {"short": (45, 180), "mid": (180, 600), "long": (600, 1200)}
+BEATS = 3
 PROMISES = 3
 PROMISE_MINUTES = 180
 # 程式沒開或斷線而錯過的承諾，這段時間內還會補說。
@@ -20,7 +19,7 @@ OVERDUE = 30
 # 編排失敗幾次就停，也就是只多試一次。
 FAILURES = 2
 # 重試要趕在第一拍開始寫台詞之前。
-RETRY = RANGES[0][0] - 20
+RETRY = SLOTS["short"][0] - 20
 
 _NUMBER = r"[\d一二兩三四五六七八九十半]+\s*個?半?"
 _TIME = re.compile(_NUMBER + r"(?:分鐘?|小時|鐘頭|點|刻)")
@@ -36,23 +35,19 @@ _ASKS = re.compile(
     r"|到底[^。！\n]*(?:多|幾|有沒有|是不是|要不要|想不想)"
     r"|要不要我|幾[點號](?=[，。]|$)"
 )
+# 旁白是她的心裡話：對方一律是「你」，不寫第三人稱。「其他」「吉他」不算。
 _NOTE_WORDS = re.compile(
-    r"[你妳]|[「」『』\"“”]|[A-Za-z]{2,}|分鐘|小時|時間|計時|排程|系統|承諾"
+    r"露西亞|對方|(?<![其吉])[他她]|[「」『』\"“”]|[A-Za-z]{2,}|分鐘|小時|時間|計時|排程|系統|承諾"
 )
-# 旁白裡的「對方」只能是她動作的受詞，寫法不在這裡面的一律當成在描述對方。
-_TOUCHES = re.compile(
-    r"[讓給替幫]對方"
-    r"|(?:[把向朝往對跟和陪等靠貼抱摟牽握拉扶推勾環拍摸蹭戳催轉想]|(?<!現)在)[著住過回]?對方"
-    r"(?![正還已又也在沒不睡醒累笑哭說走離])"
-    r"|[看望盯瞄到][著向了]?對方(?=$|[，。、；的那這手臉肩身背頭]|螢幕)"
-)
+NOTE = 40
 
 
 @dataclass(frozen=True)
 class Beat:
-    after: float
+    due: float
     do: str
     note: str = ""
+    slot: str = ""
 
 
 @dataclass(frozen=True)
@@ -88,8 +83,8 @@ class Line:
     beats: tuple[Beat, ...] = ()
     promises: tuple[Promise, ...] = ()
     said: tuple[Said, ...] = ()
-    # 被新訊息中斷、還沒說的拍，只給下一次編排參考。
-    dropped: tuple[Beat, ...] = ()
+    # 被新訊息中斷、還沒說的方向，只給下一次編排參考。
+    dropped: tuple[str, ...] = ()
 
 
 def asks(text):
@@ -100,9 +95,12 @@ def makes_appointment(text):
     return bool(_NEW_TIME.search(text))
 
 
-def limit(wants, turns):
-    """這次最多幾拍。wants 是互動意願的級別（-1 低、0 中、1 高），也不超過本段輪數。"""
-    return min(wants + 2, turns)
+def planned(state):
+    """還沒說的拍與承諾，每筆是事件名稱與內容。"""
+    return [
+        *(("life.silence_due", beat) for beat in state.beats),
+        *(("life.promise_due", promise) for promise in state.promises),
+    ]
 
 
 def heard(state, at):
@@ -113,7 +111,7 @@ def heard(state, at):
         shown=at,
         step=0,
         beats=(),
-        dropped=state.beats or state.dropped,
+        dropped=tuple(b.do for b in state.beats) or state.dropped,
         planned=False,
     )
 
@@ -166,12 +164,12 @@ def upcoming(state):
     if state.promises:
         return "life.promise_due", state.promises[0].due
     if state.since is not None and state.beats:
-        return "life.silence_due", state.since + state.beats[0].after
+        return "life.silence_due", state.beats[0].due
     return None
 
 
-def adopt(state, plan, now, hours, most, rng):
-    """核對編排結果，most 是這次最多幾拍。回傳新狀態與不採用的原因；原因不含對話內容。"""
+def adopt(state, plan, now, hours, rng):
+    """核對編排結果，並算好每一拍的到期時刻。回傳新狀態與不採用的原因；原因不含對話內容。"""
     reasons = []
     promises = list(state.promises)
     for item in plan["promises"]:
@@ -195,25 +193,23 @@ def adopt(state, plan, now, hours, most, rng):
         if plan["beats"]:
             reasons.append("有承諾，不排拍")
         return replace(state, since=None), reasons
+    if plan["busy"]:
+        return replace(state, since=None), [*reasons, "對方很忙"]
     if not plan["beats"]:
         return replace(state, since=None), [*reasons, "編排選擇安靜"]
-    if len(plan["beats"]) > most:
+    if len(plan["beats"]) > BEATS:
         reasons.append("超過上限")
-    beats, after = [], 0
-    for item in plan["beats"][:most]:
+    beats, due = [], state.since
+    for item in plan["beats"][:BEATS]:
         if not isinstance(item, dict) or not _text(item.get("do")):
             reasons.append("拍沒有方向")
             continue
-        pace = item.get("pace")
-        if pace not in PACES:
-            reasons.append("拍的節奏不符")
-            pace = "normal"
-        low, high = RANGES[len(beats)]
-        part = (high - low) / len(PACES)
-        start = low + part * PACES.index(pace)
-        # 後一拍不比前一拍短。
-        after = max(after, round(rng.uniform(start, start + part)))
-        beats.append(Beat(after, item["do"].strip()[:40], _text(item.get("note"))))
+        slot = _text(item.get("slot"))
+        if slot not in SLOTS:
+            reasons.append("拍的時段不符")
+            slot = "mid"
+        due += round(rng.uniform(*SLOTS[slot]))
+        beats.append(Beat(due, item["do"].strip()[:40], _text(item.get("note")), slot))
     if not beats:
         return replace(state, since=None), [*reasons, "沒有可用的拍"]
     return replace(state, beats=tuple(beats)), reasons
@@ -269,30 +265,27 @@ def fail(state):
 
 
 def tidy(state, now, hours, *, skip):
-    """清掉不會再說的安排，回傳新狀態與原因。skip 為 False 時不跳過逾期的拍（功能停用中）。"""
-    reasons, kept = [], []
+    """清掉一項不會再說的安排，回傳新狀態與原因；沒有要清的，原因是空字串。
+
+    skip 為 False 時不跳過逾期的拍（功能停用中）。"""
     for promise in state.promises:
-        if sleeping(promise.due, *hours) or (promise.due <= now and sleeping(now, *hours)):
-            reasons.append("承諾落在睡眠時間")
-        elif promise.due + LATE < now:
-            reasons.append("承諾錯過太久")
-        else:
-            kept.append(promise)
-    if reasons:
-        state = replace(state, promises=tuple(kept))
+        asleep = sleeping(promise.due, *hours) or (promise.due <= now and sleeping(now, *hours))
+        if asleep or promise.due + LATE < now:
+            kept = tuple(p for p in state.promises if p is not promise)
+            return replace(state, promises=kept), "承諾落在睡眠時間" if asleep else "承諾錯過太久"
     if state.since is None:
-        return state, reasons
+        return state, ""
     if state.step >= BEATS or (state.planned and (state.promises or not state.beats)):
         # 只有舊版存檔會這樣：說滿三拍、等續編，或承諾之後還排了拍。
-        return replace(state, since=None, beats=()), [*reasons, "舊的安排結束"]
+        return replace(state, since=None, beats=()), "舊的安排結束"
     due = upcoming(state)
     beat = due and due[0] == "life.silence_due"
     # 睡覺時被叫醒聊天，仍要編排一次才能整理原話；排出來的拍不說。
     if next_hour(state.since, hours[0]) <= now or (beat and sleeping(due[1], *hours)):
-        return lapse(state), [*reasons, "睡眠"]
+        return lapse(state), "睡眠"
     if beat and skip and due[1] + OVERDUE < now:
-        return take(state, due[0], now), [*reasons, "逾期跳過"]
-    return state, reasons
+        return take(state, due[0], now), "逾期跳過"
+    return state, ""
 
 
 def take(state, name, now):
@@ -324,10 +317,9 @@ def note_reason(note, previous=""):
     """旁白不能用的原因；空字串表示可以用。"""
     for condition, reason in (
         (not note.strip(), "沒有旁白"),
-        (len(note) > 30, "過長"),
+        (len(note) > NOTE, "過長"),
         ("\n" in note, "多行"),
         (_NOTE_WORDS.search(note), "用詞不符"),
-        ("對方" in _TOUCHES.sub("", note), "描述對方"),
         (note == previous, "重複"),
     ):
         if condition:

@@ -88,7 +88,7 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(spoken(run), [])
                 self.assertFalse([s for s in run.printed if "💬" in s])
                 self.assertIn(
-                    "對方有新訊息", [reason for _, reason in run.session.decisions]
+                    "你開口了", [reason for _, reason in run.session.decisions]
                 )
                 self.assertIsNone(loop.background)
                 self.assertEqual(loop.unread, 0)

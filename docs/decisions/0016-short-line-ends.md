@@ -1,6 +1,6 @@
 # 0016 沉默時最多再說三次就交給長聯絡，次數由互動意願與 AI 共同決定
 
-- 狀態：採用（修改 [0013](0013-continuous-scene-line.md) 第 1、2、4 條）
+- 狀態：採用（修改 [0013](0013-continuous-scene-line.md) 第 1、2、4 條；第 2、3、6 條被 [0017](0017-schedule-in-database.md) 修改）
 - 日期：2026-12-31
 - 來源：[計畫書](../plans/completed/2026-12-31-proactive-timing.md)「使用者意圖」、§0、§1；使用者 2026-12-31 的決定
 

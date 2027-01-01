@@ -104,7 +104,7 @@ async def keep_promise(folder, url, stop="", first=False):
     session.event("dialogue.user_returned")
     session.refresh()
     if first:
-        promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600, "露西亞闔上書")
+        promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600, "書早就闔上了")
         session.line = line.Line(promises=(promise,), shown=NOW)
         await session.commit()
         if stop == "timing":
@@ -178,7 +178,7 @@ class Storage(unittest.TestCase):
                     self.assertEqual(session.line.promises, ())
                 sent = folder / "sent"
                 lines = sent.read_text(encoding="utf8").splitlines() if sent.exists() else []
-                self.assertEqual(lines, ["-# 10 分鐘後 · 露西亞闔上書|十分鐘到了，起來。"] * total)
+                self.assertEqual(lines, ["-# 10 分鐘後 · 書早就闔上了|十分鐘到了，起來。"] * total)
 
     def test_snapshot_without_line(self):
         db = Database(self.url)
@@ -195,7 +195,7 @@ class Storage(unittest.TestCase):
         """V10：2026-12-31 的舊快照（已說 18 拍、還剩 3 拍）讀得進來，之後不再說舊的拍。"""
         db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
-        beats = tuple(line.Beat(after, "看書") for after in (900, 1800, 2700))
+        beats = tuple(line.Beat(NOW + after, "看書") for after in (900, 1800, 2700))
         story = line.Line(since=NOW, shown=NOW, step=18, turns=9, planned=True, asked=True, beats=beats)
         old = json.loads(snapshot(state, rhythm, tracks, story))
         del old["line"]["dropped"]
@@ -203,15 +203,15 @@ class Storage(unittest.TestCase):
         db._close()
         db.open(BINDING, CONFIG, NOW)
         self.assertEqual(db.line, story)
-        ended, reasons = line.tidy(db.line, NOW + 1, (23, 7), skip=True)
-        self.assertEqual((line.upcoming(ended), line.pending(ended), reasons), (None, None, ["舊的安排結束"]))
+        ended, reason = line.tidy(db.line, NOW + 1, (23, 7), skip=True)
+        self.assertEqual((line.upcoming(ended), line.pending(ended), reason), (None, None, "舊的安排結束"))
         db._close()
 
     def test_reply_cut_off_drops_planned_beats(self):
         db = Database(self.url)
         state, rhythm, tracks, *_ = db.open(BINDING, CONFIG, NOW)
         promise = line.Promise("叫醒", QUOTE, NOW, NOW + 600)
-        story = line.Line(since=NOW, beats=(line.Beat(45, "看書"),), promises=(promise,))
+        story = line.Line(since=NOW, beats=(line.Beat(NOW + 45, "看書"),), promises=(promise,))
         db.commit(snapshot(state, rhythm, tracks, story), NOW)
         db.receive("1", NOW + 5, "嗨")
         db._close()
